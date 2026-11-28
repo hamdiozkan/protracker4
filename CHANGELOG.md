@@ -1,24 +1,20 @@
 # ProTracker 4.1 Native — Geliştirme Tarihçesi (CHANGELOG)
 
-Bu dosya, **ProTracker 4.1 Native** (Windows x64 / x86 + Android) projesinin tüm geliştirme aşamalarını Git commit geçmişine hazır kronolojik yapıda tutar.
+Bu dosya, **ProTracker 4.1 Windows Edition** (Windows x64 / x86) projesinin geliştirme aşamalarını kronolojik tutar.
 
 ---
 
-## [4.1.15] — 2026-11-28 — Piyano Toggle İkonu, Android Parmak/Mouse Modu ve Çift Parmak Kaydırma, PATHS Browse Düzeltmesi
+## [4.1.15] — 2026-11-28 — Piyano Toggle İkonu ve PATHS Browse Düzeltmesi
 
 ### MULTI adım ayarı (`pt4_tracker.*`, `pt4_optpages.*`, `pt4_opttables.h`)
 - Sayfa 1'de işlevsiz olan "MULTI 1 2 3 4" kaldırıldı; yerine 0..32 arası **MULTI sayısı** ve kutunun sağ ucunda yukarı/aşağı ok düğmeleri (basılı tutunca otomatik tekrar, sayıya tıklayınca elle giriş) geldi.
 - **MULTI her zaman "kaç satır aşağı inileceği"dir.** Nota girişinden sonra: **DOWN** = aynı track'te MULTI satır aşağı; **RIGHT** = bir sağdaki track'e geç ve MULTI satır aşağı in. Son satır / son track aşılınca şarkıda sonraki pattern varsa oraya geçer, şarkı sonunda / tek pattern'de aynı pattern'de başa sarar. MULTI 0 ise DOWN eski adımı (QUANTIZE / 1 satır) kullanır, RIGHT sadece sağa geçer. Piyanodan kayıt da aynı kuralı kullanır.
 
 ### Seçenekler Sayfa 1 — Piyano Toggle (`pt4_optpages.cpp/.h`, `pt4_ui.cpp`)
-- 1 nolu pencerede (EDIT OPTIONS) 7. satırdaki boş hücre (x = 360..474, y = 110..120) mini piyano ikonlu **PIANO: ON / OFF** toggle düğmesine dönüştürüldü (PC ve Android).
-
-### Android Parmak (Doğrudan Dokunmatik) Modu ve Çift Parmak Kaydırma (`main_android.cpp`, `pt4_ui.h`)
-- **Mod geçişi**: Pattern alanında parmakla çift tıklama ile **Mouse İmleç Modu** (artımlı touchpad) ve **Parmak Modu** (doğrudan dokunmatik) arasında geçiş yapılır; parmak modunda mouse oku gizlenir.
-- **Çift parmak kaydırma**: Parmak modunda iki parmağı yukarı/aşağı kaydırarak pattern ve tüm listeler (DISK OP, INSTR, PLST) kaydırılabilir; kısa çift parmak dokunuşu sağ tık gönderir.
+- 1 nolu pencerede (EDIT OPTIONS) 7. satırdaki boş hücre (x = 360..474, y = 110..120) mini piyano ikonlu **PIANO: ON / OFF** toggle düğmesine dönüştürüldü.
 
 ### PATHS diyalogu BROWSE düzeltmesi (`pt4_ui.cpp`)
-- PC ve Android'de PATHS penceresindeki her **BROWSE** düğmesi tıklanınca kendi satırının metin kutusunu (`m_pathsEditField`) otomatik aktifleştirir; böylece seçilen klasör her zaman doğru alana (MOD / SMP / VST / SF2 / General SF2) yazılır.
+- PATHS penceresindeki her **BROWSE** düğmesi tıklanınca kendi satırının metin kutusunu (`m_pathsEditField`) otomatik aktifleştirir; böylece seçilen klasör her zaman doğru alana (MOD / SMP / VST / SF2 / General SF2) yazılır.
 
 ---
 
@@ -34,14 +30,13 @@ Bu dosya, **ProTracker 4.1 Native** (Windows x64 / x86 + Android) projesinin tü
 - Eski INFO bilgileri (şarkı adı, sahibi, süre, pattern, sample / plugin sayısı, bayt toplamları, POS/PAT/LEN) ayrı bir **SONG INFO modalına** alındı; DISK OP'taki **SHOW INFO / HIDE INFO** düğmesine ve INSTR ekranındaki SONG INFO düğmesine bağlı (eski gizli dosya gizleme anahtarı kaldırıldı).
 
 ### Piyano
-- **Canlı nota göstergesi**: piyanodan / klavyeden çalınan nota artık tüm kanalların osiloskop / VU'sunu değil, yalnızca **cursor'ın bulunduğu track'in** osiloskop ve VU çubuğunu oynatır (PC + Android; `PT4Audio::setLiveChannel`). Analyzer genel miksi göstermeye devam eder.
-- **EDIT modu**: piyanodan (fare veya dokunmatik) basılan notalar PC klavyesinde olduğu gibi aktif track'e yazılır.
-- **Piyano yüksekliği** (üst kenardaki tutamaç şeridini sürükleyerek 44..150 px; PC'de fare, Android'de parmak); pattern alanı buna göre otomatik küçülür / büyür.
-- Android pinch zoom sınırı **1x..5x**.
+- **Canlı nota göstergesi**: piyanodan / klavyeden çalınan nota artık tüm kanalların osiloskop / VU'sunu değil, yalnızca **cursor'ın bulunduğu track'in** osiloskop ve VU çubuğunu oynatır (`PT4Audio::setLiveChannel`). Analyzer genel miksi göstermeye devam eder.
+- **EDIT modu**: piyanodan fareyle basılan notalar PC klavyesinde olduğu gibi aktif track'e yazılır.
+- **Piyano yüksekliği** (üst kenardaki tutamaç şeridini fareyle sürükleyerek 44..150 px); pattern alanı buna göre otomatik küçülür / büyür.
 
 ---
 
-## [4.1.13] — 2026-11-28 — DISK OP Refactor, Master Volume Slider, MIDI Osiloskoplari, Android Piyano Touch
+## [4.1.13] — 2026-11-28 — DISK OP Refactor, Master Volume Slider, MIDI Osiloskoplari
 
 ### MIDI / SF2 / Synth / VSTi kanallarında osiloskop ve VU
 - `PT4Vst::render` her kanalın (track) eklenti çıkışını 4:1 filtreleyip kanal başına scope tamponuna yazar (`trackScope`); `PT4Audio::fillBuffer` bunu libpt4 scope'una ve kanal seviyesine ekler. Artık MIDI çalarken tüm kanal osiloskopları / çizgi osiloskopları / VU çubukları çalışır (önceden libpt4'ün boş sample'ları yüzünden sessizdi). Analyzer ve spektrum zaten nihai miks'ten çalışıyordu.
@@ -54,10 +49,7 @@ Bu dosya, **ProTracker 4.1 Native** (Windows x64 / x86 + Android) projesinin tü
 
 ### Master volume slider
 - Üst panelde (x 307..318, y 1..43) kırmızı Amiga tutamaçlı dikey slider: sürükle = genel ses, sağ tık = %100. Ses artık nihai miks'e (şarkı + SF2/Synth/VSTi + sample önizleme) uygulanır.
-
-### Android
-- Sanal klavyedeki **BACKSPACE** artık prompt, PATHS ve DISK OP FILE kutularında karakter siler.
-- **Piyano doğrudan dokunmatik**: tuşa dokun = çal (çoklu parmak), tek parmak yatay kaydır = yumuşak kaydırma (fling), iki parmak pinch = tuş boyutu zoom (1x..3x). Piyano dışındaki her şey mevcut artımlı mouse modunda kalır; mod geçiş tuşu gerekmez. PC'de fare tekerleği piyanoyu kaydırır.
+- Fare tekerleği piyanoyu kaydırır.
 
 ---
 
@@ -77,9 +69,6 @@ Bu dosya, **ProTracker 4.1 Native** (Windows x64 / x86 + Android) projesinin tü
 - **İçe aktarma**: `.s3m` (PCM, BCD pattern break, tüm efekt harfleri → MOD efektleri, efekt belleği, ince/ekstra ince kaydırmalar, `S` alt komutları, `V` genel ses), `.it` (örnek ve enstrüman kipi, nota→sample tablosu, IT214/IT215 sıkıştırmalı sample'lar, 8/16 bit, delta, ping-pong, değişken satır sayısı, ses sütunu, 64 kanal → ≤32). Varsayılan panning ilk notada `8xx` ile eklenir.
 - **Dışa aktarma**: `.s3m` ve `.it` (sample kipli). Disk menüsü, dosya süzgeçleri, Windows dosya iletişim kutusu, komut satırı ve `--script load` güncellendi.
 - Gerçek dosyalarla yükleme/çalma testi: `aryx.s3m`, `K_WANDER.S3M`, `SPRING.S3M`, `ash_technodancer.it`, `Touch the Sky.it` + 5 XM. Sentetik gidiş-dönüş testi (S3M/IT/XM/XMOD/MOD): nota, sample, efekt ve PCM verisi birebir.
-
-### Android
-- Aynı kaynaklar `protracker4_android` içine eşitlendi (`CMakeLists.txt`'ye `pt4_modformats.cpp` eklendi). APK derlenmedi; Android Studio / `build_apk.ps1` ile derlenmelidir.
 
 ---
 
@@ -157,26 +146,25 @@ Bu dosya, **ProTracker 4.1 Native** (Windows x64 / x86 + Android) projesinin tü
 ---
 
 ## [4.1.7] — 2026-11-27 — Canlı Visualizer, Dinamik Kanal Scope ve EDIT Modu İyileştirmeleri
-- **Canlı Çalımda Visualizer**: `pt4_audio.cpp` (PC & Android) güncellendi; şarkı durdurulmuşken klavye/piyano/VSTi/SF2/Synth ile canlı çalındığında 5 görselleştirici modunun tamamı (Stereo Scope, Multi-Channel Scope, Spectrum, VU Bars, Oscilloscope) anlık tepki verir.
+- **Canlı Çalımda Visualizer**: `pt4_audio.cpp` güncellendi; şarkı durdurulmuşken klavye/piyano/VSTi/SF2/Synth ile canlı çalındığında 5 görselleştirici modunun tamamı (Stereo Scope, Multi-Channel Scope, Spectrum, VU Bars, Oscilloscope) anlık tepki verir.
 - **Dinamik Kanal Sayısı**: `PT4Graphics::draw8ChannelScopes` 1–32 kanal arasında aktif kanal sayısına göre dinamik ızgara çizer.
 - **EDIT Modunda Hex Sütun Koruması**: İmleç efekt/sample sütunundayken nota tuşuna basıldığında canlı ses çalar ve kullanıcıyı nota sütununa yönlendirir.
 
 ---
 
 ## [4.1.6] — 2026-11-27 — Slider Panel, VSTi Klavye Hook ve Piyano Oktav Kontrolü
-- **Sürüklenebilir Slider Paneli (`ProcPanel`)**: Sayısal metin girişleri yerine fare/dokunmatik ile sürüklenebilir kaydırıcılar ve anlamlı değer etiketleri (`SAW`, `LOWPASS` vb.) eklendi.
+- **Sürüklenebilir Slider Paneli (`ProcPanel`)**: Sayısal metin girişleri yerine fare ile sürüklenebilir kaydırıcılar ve anlamlı değer etiketleri (`SAW`, `LOWPASS` vb.) eklendi.
 - **VSTi Penceresi Odaktayken PC Klavyesi**: `WH_KEYBOARD` hook (`pt4_vst.cpp`) ve `WM_APP+2/3` (`main.cpp`) ile VST2 eklenti penceresi açıkken PC klavyesinden nota çalınabilmesi sağlandı.
 - **Oktav Geçişleri**: Piyano klavyesi sağ tık, Numpad `*`/`/` ve üst oktav sekmeleriyle 1–7 oktav kontrolü.
 
 ---
 
-## [4.1.5] — 2026-11-27 — Yerleşik DSP Rack (18 FX, Rebirth Synth, SoundFont 2) — PC & Android
+## [4.1.5] — 2026-11-27 — Yerleşik DSP Rack (18 FX, Rebirth Synth, SoundFont 2)
 - **`pt4_dsp_fx.cpp`**: 18 dahili gerçek zamanlı DSP efekti (Reverb, Delay, Chorus, Flanger, Phaser, Distortion, Bitcrusher, EQ, Compressor, Auto-Filter, Tremolo vb.) eklendi.
 - **`pt4_dsp_synth.cpp`**: 8 ses polifonik, 20 parametreli, 11 kategoride 222 hazır presetli Rebirth tarzı yerleşik synthesizer eklendi.
 - **`pt4_dsp_sf2.cpp`**: Harici kütüphane gerektirmeyen tam SoundFont 2 (`.sf2`) okuyucu ve polifonik oynatıcı eklendi.
-- **Android Entegrasyonu**: Tüm DSP, Synth ve SF2 motoru Android (`protracker4_android`) portuna entegre edildi.
 
 ---
 
-## [4.1.4] — Önceki Sürümler — Çekirdek ProTracker 4.1 Native (PC x64/x86 & Android)
-- Klasik ProTracker MOD motoru (`libpt4`), 4–32 kanal genişletmesi, VST2 32-bit/64-bit host (`PT4Vst`), çoklu kanal mikser, piyano klavyesi, sample editörü, 5 görselleştirici modu ve Android SDL2/JNI dokunmatik port.
+## [4.1.4] — Önceki Sürümler — Çekirdek ProTracker 4.1 Native (PC x64/x86)
+- Klasik ProTracker MOD motoru (`libpt4`), 4–32 kanal genişletmesi, VST2 32-bit/64-bit host (`PT4Vst`), çoklu kanal mikser, piyano klavyesi, sample editörü ve 5 görselleştirici modu.

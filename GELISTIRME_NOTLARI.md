@@ -55,15 +55,6 @@
 - **Help, Info & About:** 3 sayfalık orijinal ProTracker efekt komutları (`0xy..Fxx`, `E0x..EFx`) ve kısayollar içeren `HELP` menüsü, süre/boyut/örnek tablosu hizalanmış `INFO` menüsü ve `ABOUT` penceresi.
 - **Pencere & Çıkış:** Tam ekran başlangıç, sağ üst köşe kare butonuyla Tam Ekran <-> Pencere (`1280×720`) geçişi, son pencere boyutunun `pt4_window.cfg` ile hatırlanması, sol üst çıkış noktası / `EXIT` / ana ekranda `ESC` için `REALLY QUIT PROTRACKER 4.1 ? [YES] [NO]` onay penceresi.
 
-### Aşama 6: Android Portu ve Mobil Entegrasyon (`protracker4_android`)
-- **Mimari:** SDL2 + OpenSLES + C++17 mimarisi ile `arm64-v8a` ve `armeabi-v7a` mimarilerine tam uyumlu port yapıldı.
-- **Depolama ve Scoped Storage:** Android 11+ (API 30+) Scoped Storage kısıtlamasını aşmak için `MANAGE_EXTERNAL_STORAGE` izni entegre edildi.
-- **Filtresiz Dosya Tarayıcı (Disk Op):** Dosya gezgininde uzantı filtrelemesi kaldırılarak dizindeki tüm dosya ve klasörlerin anında listelenmesi sağlandı.
-- **Tek Tıkla Doğrudan Yükleme:** Modül modunda (`MODULES`) tıklanan `.mod`/tüm dosyalar, Sample modunda (`SAMPLES`) tıklanan `.wav` (8/16-bit, mono/stereo), Amiga IFF `8SVX` ve ham 8-bit PCM sesler ilgili sample yuvasına anında yüklenir.
-- **Aktif Klasöre Kaydetme:** Modül, Song, Sample ve WAV dışa aktarma işlemleri doğrudan o an gezilen aktif klasöre (`m_currentDir`) kayıt yapacak şekilde bağlandı.
-- **Android SAF Klasör Seçici & Paths Diyaloğu:** Disk Op `RESET PATHS` ve Setup (Page 2) içine entegre edilen touch-dostu diyalog; yerel Android klasör seçici (`[PICK FOLDER]`), `[USE ACTIVE]` ve hazır kısayollar (`/storage/emulated/0`, `MUSIC`, `DOWNLOAD`, `DOCUMENTS`) içerir.
-- **Derleme Aracı:** Bağımsız `build_apk.ps1` PowerShell scripti ile CMake, Clang, Ninja, aapt2, d8 ve apksigner adımları otomatikleştirildi.
-
 ---
 
 ## 3. Derleme Talimatları
@@ -73,10 +64,4 @@
 cmake -S "protracker4_cpp" -B "protracker4_cpp/build"
 cmake --build "protracker4_cpp/build" --config Release
 Copy-Item -Force "protracker4_cpp/build/Release/ProTracker41_Native.exe" "ProTracker41_Native.exe"
-```
-
-### Android APK Derleme:
-```powershell
-powershell -ExecutionPolicy Bypass -File "protracker4_android\build_apk.ps1"
-# Çıktı: protracker4_android\ProTracker41_Android.apk
 ```
