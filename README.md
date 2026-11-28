@@ -159,5 +159,5 @@ About kutusunda bütün bu adlar durur. Tom Beyer, ProTracker 4 kaynağını bu 
 Metinler depodadır. Özet onların yerine geçmez.
 
 - ProTracker koşulları: [LICENSE](LICENSE). Serbest, ticari olmayan hobi projesidir. About'taki adlar durdukça kopyalanıp paylaşılabilir. Satılmaz. Garanti yoktur.
-- 8 kanal mikseri (`src/engine/mixer.asm`, `src/engine/mix68k.asm`) aynı dosyada ayrıca MIT ile de sunulur.
-- `libpt4` zlib lisansındadır: [libpt4/LICENSE](libpt4/LICENSE) ve [protracker4_cpp/libpt4/LICENSE](protracker4_cpp/libpt4/LICENSE).
+- 8 kanal mikseri orijinal Amiga deposunda MIT ile de sunulur: [mixer.asm](https://github.com/akustikrausch/protracker4/blob/main/src/engine/mixer.asm) ve [mix68k.asm](https://github.com/akustikrausch/protracker4/blob/main/src/engine/mix68k.asm).
+- `libpt4` zlib lisansındadır: [protracker4_cpp/libpt4/LICENSE](protracker4_cpp/libpt4/LICENSE).
