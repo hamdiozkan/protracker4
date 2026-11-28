@@ -24,7 +24,9 @@ ProTracker 4.1.2'nin Windows için yazılmış native sürümü. C++17, Win32 ve
 
 *Piyano açık. Çalan nota yeşil; üstte 32 kanalın çizgi osiloskopları.*
 
-Video buraya eklenecek.
+## Video
+
+[![Protracker 4.1 Windows Edition](https://img.youtube.com/vi/zddEao1E-P0/hqdefault.jpg)](https://www.youtube.com/watch?v=zddEao1E-P0)
 
 ## İndir
 
