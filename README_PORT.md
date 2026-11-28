@@ -1,76 +1,63 @@
-# ProTracker 4.1.2 — Native C++ Port
+# ProTracker 4.1.2 — Windows C++ sürümü
 
-Bu proje, efsanevi Amiga müzik tracker uygulaması **ProTracker 4.1.2**'nin (Tom Beyer, Oliver Ickler, Haavard Pedersen ve Andreas "Akustikrausch" Wendorf) A'dan Z'ye birebir aslına sadık kalınarak modern ve bağımsız **Native C++ (C++17 / Win32 / C99)** mimarisine komple port edilmiş halidir.
+Bu depo, Amiga'daki ProTracker 4.1.2'nin Windows'a taşınmış halidir. Program Tom Beyer, Oliver Ickler, Haavard Pedersen ve Andreas Wendorf (Akustikrausch) tarafından yazılmıştır. Windows sürümü C++17, Win32 ve C99 ile derlenmektedir.
 
----
+## Öne çıkanlar
 
-## 🚀 Öne Çıkan Özellikler
+1. **Arayüz ve grafikler**
+   - Amiga ProTracker'ın `mainscreen_41.iff` resmi, renk paletiyle birlikte 32 bit ARGB tamponuna gömülmüştür.
+   - Orijinal 5×8 ve 6×8 bitmap fontlar (`chip_FontNormal` ve `chip_FontBold`) piksel piksel çizilmektedir. Bu fontlar `chipdata.asm` içindeki veriden alınmıştır.
+   - `dat_1436` tablosundaki 59 butonun yeri ve işi korunmuştur. Bunlar Play, Stop, Pattern, Record, Edit, pozisyon kontrolleri, sample kontrolleri, Sampler, Disk Op, Setup, Help ve About olarak taşınmıştır.
 
-1. **Birebir Amiga Arayüzü ve Grafikler:**
-   - Amiga ProTracker'ın orijinal `mainscreen_41.iff` ILBM grafikleri, renk paletleri ve pikselleri native 32-bit ARGB tamponuna gömülmüştür.
-   - Amiga donanımına (`chipdata.asm`) ait orijinal 5x8 / 6x8 ProTracker bitmap fontu (`chip_FontNormal` ve `chip_FontBold`) piksel piksel işlenmektedir.
-   - Orijinal `dat_1436` tablosundaki 59 adet buton koordinatı ve fonksiyonu (Play, Stop, Pattern, Record, Edit, Pos/Patt/Len kontrolleri, Sample kontrolleri, Sampler, Disk Op, Setup, Help, About) birebir port edilmiştir.
+2. **Ses motoru (`libpt4`)**
+   - ProTracker 4.1'in 68000 assembly çaları, C99 ile yazılmış `libpt4` motoruna taşınmıştır.
+   - 1 ile 32 kanal arasında çalınmaktadır. Tanınan imzalar `M.K.`, `M!K!`, `4CHN`, `8CHN`, `OCTA`, `CD81`, `FLT8` ve `1CHN` ile `32CH` arasında bırakılmıştır. 15 sample'lı modüller de açılmaktadır.
+   - ProTracker 4.1'e özel efektler durmaktadır: `PT4X` bloğu (32. ile 63. sample), `DYN` volume zarfları, `81y` ile `87y` arasındaki alt efektler, 020 software mixer, Paula LRRL pan ve AmiGUS wide modları eklenmiştir.
 
-2. **Bit-Exact Ses Motoru (libpt4):**
-   - ProTracker 4.1'in 68000 assembly kodundan port edilen resmi bit-exact `libpt4` C99 replayer motoru entegre edilmiştir.
-   - 1'den 32 kanala kadar destek (`M.K.`, `M!K!`, `4CHN`, `8CHN`, `OCTA`, `CD81`, `FLT8`, `1CHN`..`32CH`, 15-sample).
-   - ProTracker 4.1'e özel tüm genişletilmiş efektler:
-     - `PT4X` bloğu (32..63 arası ekstra sample'lar)
-     - `DYN` volume zarfları (envelopes)
-     - `81y` - `87y` alt efektleri (invert, backwards play, tempo jump vb.)
-     - 020 software mixer, Paula LRRL panning ve AmiGUS wide modları.
+3. **Ses çıkışı ve görselleştiriciler**
+   - Ses, Win32 `waveOut` ile 48 kHz, 16 bit stereo ve birden fazla tamponla akıtılmaktadır.
+   - Her kanalın osiloskobu çalarken çizilmektedir.
+   - VU metreler tepeyi tutmaktadır ve yavaşça sönmektedir.
 
-3. **Gerçek Zamanlı Düşük Gecikmeli Ses & Görselleştiriciler:**
-   - Saf Win32 `waveOut` API'si ile 48.000 Hz 16-bit stereo çoklu tamponlu (multi-buffer) ses akışı.
-   - Her kanal için gerçek zamanlı osiloskop (waveform oscilloscope) çizimi.
-   - Tepe algılamalı ve sönümlemeli (decay) LED VU metreler.
+4. **Pattern editörü**
+   - Pattern 64 satır olarak kurulmuştur. İmleç satırı ortada ve ters renkte durmaktadır.
+   - Klavye dizilimi Amiga ProTracker'daki gibi bırakılmıştır. Z–M alt oktav, Q–U üst oktav olarak kullanılmaktadır.
+   - Oktav seçilmektedir, nota yazılmakta ve silinmektedir, satır eklenmekte veya çıkarılmaktadır.
+   - Efekt ve parametreler hex olarak düzenlenmektedir.
 
-4. **Kapsamlı Pattern & Tracker Editörü:**
-   - 64 satırlık pattern görünümü, ortalanmış imleç satırı (inverted cursor bar).
-   - Standart Amiga ProTracker piyano klavye dizilimi (Z-M alt oktav, Q-U üst oktav).
-   - Oktav seçimi, nota ekleme, silme, satır kaydırma (insert/delete row).
-   - Efekt ve parametreleri hex formatında düzenleme.
+5. **Dosya**
+   - Bir `.mod` dosyası pencereye bırakılınca parça yüklenmekte ve çalmaya başlamaktadır.
+   - Dosya, Windows'un kendi penceresinden (`Ctrl+O`) veya Disk Op'tan da açılabilmektedir.
+   - Düzenlenen modül `.mod` olarak kaydedilebilmektedir (`Ctrl+S`).
 
-5. **Sürükle-Bırak (Drag & Drop) ve Disk İşlemleri:**
-   - Herhangi bir `.mod` dosyasını doğrudan pencereye sürükleyip bırakarak anında yükleyebilir ve çalabilirsiniz.
-   - Standart Windows dosya seçici (`Ctrl+O`) veya yerleşik `DISK OP` ekranı.
-   - Düzenlenen modülleri standart `.mod` formatında dışa aktarma (`saveModule` / `Ctrl+S`).
+## Klavye kısayolları
 
----
-
-## 🎮 Klavye Kısayolları
-
-| Tuş | İşlev |
+| Tuş | İş |
 | :--- | :--- |
-| **SPACE** | EDIT modunu açar/kapatır ya da çalmayı durdurur |
-| **F5** | Şarkıyı baştan çal (Play Song) |
-| **F6** | Seçili pattern'i çal (Play Pattern) |
-| **F8 / ESC** | Çalmayı durdur (Stop) |
-| **F1** | Yardım Ekranı (Help Screen) |
-| **F2** | Hakkında Ekranı (About Screen) |
-| **F3** | Sampler Ekranı (Waveform Viewer) |
-| **F4** | Disk İşlemleri (Disk Op) |
-| **CTRL + O** | Modül dosyası aç (`.mod`) |
-| **CTRL + S** | Modül dosyasını kaydet |
-| **Z - M** | Alt Oktav Notaları (C-1 .. B-1) |
-| **Q - U** | Üst Oktav Notaları (C-2 .. B-2) |
-| **Ok Tuşları** | Satır, kanal ve alanlar arası gezinme |
-| **PAGE UP / DOWN** | 16 satır yukarı / aşağı atla |
-| **HOME / END** | Satır 00 / Satır 63'e git |
-| **DELETE / BACKSPACE** | Notayı veya hücreyi temizle |
-| **INSERT** | Yeni satır ekle (Insert Row) |
+| **SPACE** | EDIT modunu açmaktadır veya kapatmaktadır. Çalma sırasında durdurmaktadır. |
+| **F5** | Şarkıyı baştan çalmaktadır. |
+| **F6** | Seçili pattern'i çalmaktadır. |
+| **F8 / ESC** | Çalmayı durdurmaktadır. |
+| **F1** | Yardımı açmaktadır. |
+| **F2** | Hakkında penceresini açmaktadır. |
+| **F3** | Sampler'ı açmaktadır. |
+| **F4** | Disk Op'u açmaktadır. |
+| **CTRL + O** | Modül dosyası açmaktadır. |
+| **CTRL + S** | Modülü kaydetmektedir. |
+| **Z - M** | Alt oktavı çalmaktadır (C-1 .. B-1). |
+| **Q - U** | Üst oktavı çalmaktadır (C-2 .. B-2). |
+| **Ok tuşları** | Satır, kanal ve alanlar arasında gezmektedir. |
+| **PAGE UP / DOWN** | 16 satır yukarı veya aşağı atlamaktadır. |
+| **HOME / END** | Satır 00'a veya satır 63'e gitmektedir. |
+| **DELETE / BACKSPACE** | Notayı veya hücreyi temizlemektedir. |
+| **INSERT** | Yeni satır eklemektedir. |
 
----
+## Derleme
 
-## 🛠️ Derleme ve Çalıştırma
+Program harici bir DLL istememektedir. Kullandığı Windows parçaları `gdi32`, `user32`, `winmm`, `shell32` ve `comdlg32` olarak bırakılmıştır. Hazır kurulum dosyası [sürüm sayfasına konulmuştur](https://github.com/hamdiozkan/protracker4/releases/tag/v4.1.15).
 
-Uygulama hiçbir harici DLL ya da üçüncü parti kütüphaneye ihtiyaç duymaz (yalnızca standart Windows API'leri: `gdi32`, `user32`, `winmm`, `shell32`, `comdlg32`).
+Kaynaktan derlemek için:
 
-### Hazır Çalıştırılabilir Dosya:
-Pencereyi doğrudan çalıştırmak için klasördeki:
-`ProTracker41_Native.exe` dosyasına çift tıklayabilirsiniz.
-
-### Yeniden Derlemek İçin (CMake & MSVC):
 ```cmd
 cd protracker4_cpp
 mkdir build
@@ -78,4 +65,5 @@ cd build
 cmake .. -G "Visual Studio 15 2017"
 cmake --build . --config Release
 ```
-Çıkan binary `protracker4_cpp/build/Release/ProTracker41_Native.exe` olacaktır.
+
+Çıkan dosya `protracker4_cpp/build/Release/ProTracker41_Native.exe` olmaktadır.
