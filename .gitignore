@@ -6,6 +6,8 @@ protracker4_android/
 protracker4_cpp/build/
 protracker4_cpp/SF2/
 protracker4_cpp/VSTI/
+protracker4_cpp/MODULES/
+protracker4_cpp/MIDI/
 _build_x64/
 _build_x86/
 _build_diag/
