@@ -1,8 +1,10 @@
-# The Amiga 68000 sources stay in this fork, but this edition is C++ and C.
-*.asm linguist-detectable=false
-*.i linguist-detectable=false
+# Amiga 68000 sources stay in the fork. They are not the language of this edition.
+*.asm linguist-vendored
+*.i linguist-vendored
+src/** linguist-vendored
+include/** linguist-vendored
 
-# Windows port
+# Windows edition
 *.cpp linguist-language=C++
 *.h linguist-language=C++
 *.c linguist-language=C
@@ -10,5 +12,8 @@ libpt4/** linguist-language=C
 protracker4_cpp/libpt4/** linguist-language=C
 
 # Embedded graphics dumps, not source.
-protracker4_cpp/pt4_assets_data.h linguist-generated=true
-protracker4_cpp/pt4_assets_rtg.h linguist-generated=true
+protracker4_cpp/pt4_assets_data.h linguist-generated
+protracker4_cpp/pt4_assets_rtg.h linguist-generated
+
+# Diagnostic tools are not the program.
+_tools/** linguist-vendored
