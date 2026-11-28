@@ -3,11 +3,6 @@
 Amiga music tracker. 68000 to 68060, Kickstart 2.04 or newer, 1 MB chip RAM.
 By Tom Beyer, Oliver Ickler, Haavard Pedersen and Akustikrausch (Andreas Wendorf), 2026.
 
-[![video: a 28 channel module, protracker 4.1.2 in the rtg window on a full hd workbench](docs/screenshots/release/pt41_video_28ch.png)](https://youtu.be/IpsjcYhZxCw)
-
-*Video on YouTube: a 28 channel module in the RTG window on a Full HD
-Workbench.*
-
 ProTracker 4.1.2. Up to 32 channels, graphics cards, sound cards, and the
 editor you know.
 
@@ -19,8 +14,9 @@ GitHub. Keep your old ProTracker and work on copies of important songs.
 This fork adds a native Windows C++ port in `protracker4_cpp/` (C++17, Win32,
 the `libpt4` replayer). Build steps, keyboard shortcuts, and the port notes
 are in [README_PORT.md](README_PORT.md). Development history:
-[CHANGELOG.md](CHANGELOG.md). The Amiga screenshots, description, and
-licences below are the original project's.
+[CHANGELOG.md](CHANGELOG.md). Screenshots and a video of this Windows port
+will be added here. The description and licences below are the original
+project's.
 
 ## what it does
 
@@ -109,8 +105,6 @@ The full list is in `WhatsNew.txt` in the archive.
 
 ## AmiGUS sound card
 
-![16 channels on the amigus, all tracks side by side in the window on the full hd workbench of a real a1200](docs/screenshots/release/pt41_a1200_amigus_16ch.png)
-
 With an AmiGUS card and `amigus.library` installed, SETUP -> OUTPUT ->
 AMIGUS plays every track on its own voice of the card's wavetable. Nothing
 is mixed in software, so this also works on a 68000.
@@ -138,8 +132,6 @@ is mixed in software, so this also works on a 68000.
 - The card's own mixer settings (AmiGUS Mixer) are left as they are.
 - Known limit: 24-32 voices can clip on the card, there is no volume
   reduction yet.
-
-![setup page: output amigus, mix rate card 192 khz](docs/screenshots/release/pt41_a1200_amigus_setup.png)
 
 ## since 4.1
 
@@ -263,25 +255,7 @@ API: `libpt4/include/pt4.h`, more in `libpt4/README.md`.
 
 ## screens
 
-![28 channels on the amigus, the window filling the full hd workbench of a real a1200](docs/screenshots/release/pt41_a1200_rtg_28ch_fullscreen.png)
-
-*28 channels on the AmiGUS, the window filling the Full HD Workbench.*
-
-![protracker 4.1 in a window on a full hd workbench](docs/screenshots/release/pt41_a1200_rtg_workbench.png)
-
-*ProTracker 4.1.2 in a window on the Workbench.*
-
-![8 tracks playing](docs/screenshots/release/pt41_a1200_8ch_play_1.png)
-
-*8 tracks with scopes.*
-
-![sampler](docs/screenshots/release/pt41_a1200_sampler.png)
-
-*Sampler.*
-
-![setup](docs/screenshots/release/pt41_a1200_setup.png)
-
-*Setup.*
+Screenshots and a video of the Windows port will go here.
 
 ## reporting bugs
 
