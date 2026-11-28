@@ -9,6 +9,7 @@ protracker4_cpp/VSTI/
 protracker4_cpp/MODULES/
 protracker4_cpp/MIDI/
 protracker4_cpp/SAMPLES/
+_tools/*.py
 _build_x64/
 _build_x86/
 _build_diag/
