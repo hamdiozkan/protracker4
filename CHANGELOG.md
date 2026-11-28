@@ -1,0 +1,182 @@
+# ProTracker 4.1 Native — Geliştirme Tarihçesi (CHANGELOG)
+
+Bu dosya, **ProTracker 4.1 Native** (Windows x64 / x86 + Android) projesinin tüm geliştirme aşamalarını Git commit geçmişine hazır kronolojik yapıda tutar.
+
+---
+
+## [4.1.15] — 2026-11-28 — Piyano Toggle İkonu, Android Parmak/Mouse Modu ve Çift Parmak Kaydırma, PATHS Browse Düzeltmesi
+
+### MULTI adım ayarı (`pt4_tracker.*`, `pt4_optpages.*`, `pt4_opttables.h`)
+- Sayfa 1'de işlevsiz olan "MULTI 1 2 3 4" kaldırıldı; yerine 0..32 arası **MULTI sayısı** ve kutunun sağ ucunda yukarı/aşağı ok düğmeleri (basılı tutunca otomatik tekrar, sayıya tıklayınca elle giriş) geldi.
+- **MULTI her zaman "kaç satır aşağı inileceği"dir.** Nota girişinden sonra: **DOWN** = aynı track'te MULTI satır aşağı; **RIGHT** = bir sağdaki track'e geç ve MULTI satır aşağı in. Son satır / son track aşılınca şarkıda sonraki pattern varsa oraya geçer, şarkı sonunda / tek pattern'de aynı pattern'de başa sarar. MULTI 0 ise DOWN eski adımı (QUANTIZE / 1 satır) kullanır, RIGHT sadece sağa geçer. Piyanodan kayıt da aynı kuralı kullanır.
+
+### Seçenekler Sayfa 1 — Piyano Toggle (`pt4_optpages.cpp/.h`, `pt4_ui.cpp`)
+- 1 nolu pencerede (EDIT OPTIONS) 7. satırdaki boş hücre (x = 360..474, y = 110..120) mini piyano ikonlu **PIANO: ON / OFF** toggle düğmesine dönüştürüldü (PC ve Android).
+
+### Android Parmak (Doğrudan Dokunmatik) Modu ve Çift Parmak Kaydırma (`main_android.cpp`, `pt4_ui.h`)
+- **Mod geçişi**: Pattern alanında parmakla çift tıklama ile **Mouse İmleç Modu** (artımlı touchpad) ve **Parmak Modu** (doğrudan dokunmatik) arasında geçiş yapılır; parmak modunda mouse oku gizlenir.
+- **Çift parmak kaydırma**: Parmak modunda iki parmağı yukarı/aşağı kaydırarak pattern ve tüm listeler (DISK OP, INSTR, PLST) kaydırılabilir; kısa çift parmak dokunuşu sağ tık gönderir.
+
+### PATHS diyalogu BROWSE düzeltmesi (`pt4_ui.cpp`)
+- PC ve Android'de PATHS penceresindeki her **BROWSE** düğmesi tıklanınca kendi satırının metin kutusunu (`m_pathsEditField`) otomatik aktifleştirir; böylece seçilen klasör her zaman doğru alana (MOD / SMP / VST / SF2 / General SF2) yazılır.
+
+---
+
+## [4.1.14] — 2026-11-28 — INSTR Ekranı, Şarkı Bilgisi Modalı, Piyano İyileştirmeleri, Flicker Düzeltmesi
+
+### Ekran titremesi (flicker)
+- `PT4Graphics::present` artık kareyi önce bellek DC'sinde (off-screen) hazırlayıp pencereye tek `BitBlt` ile basıyor; yüksek çözünürlüklerde `StretchDIBits`in yarım karelerinden doğan, buton aralarındaki yanıp sönen alanlar giderildi.
+
+### INFO -> INSTR (`pt4_ui.cpp`)
+- Ana ekrandaki **INFO** düğmesi **INSTR** oldu. Açılan ekranda 63 enstrüman slotunun **adları** (sample adı, yoksa SF2 / Synth / VSTi adı) + tür (PCM / SF2 / SYN / VST) + uzunluk listelenir; kırmızı scrollbar sürüklenebilir.
+- Slota **tıkla = aktif sample** (ana ekranın solundaki SAMPLE no / FILE adı eşzamanlı değişir). **Çift tık = SF2 / Synth / VSTi penceresi**, sağ tık = adı değiştir.
+- FX ile ilgili düğmeler buraya taşındı: INSTRUMENT (SF2/VSTI), INSTRUMENT PARAMS, FX (TRACK), FX PARAMS, RENAME SLOT, CLEAR INSTRUMENT, CLEAR TRACK FX. Seçenekler sayfa 7'deki VSTI / FX düğmeleri kaldırıldı.
+- Eski INFO bilgileri (şarkı adı, sahibi, süre, pattern, sample / plugin sayısı, bayt toplamları, POS/PAT/LEN) ayrı bir **SONG INFO modalına** alındı; DISK OP'taki **SHOW INFO / HIDE INFO** düğmesine ve INSTR ekranındaki SONG INFO düğmesine bağlı (eski gizli dosya gizleme anahtarı kaldırıldı).
+
+### Piyano
+- **Canlı nota göstergesi**: piyanodan / klavyeden çalınan nota artık tüm kanalların osiloskop / VU'sunu değil, yalnızca **cursor'ın bulunduğu track'in** osiloskop ve VU çubuğunu oynatır (PC + Android; `PT4Audio::setLiveChannel`). Analyzer genel miksi göstermeye devam eder.
+- **EDIT modu**: piyanodan (fare veya dokunmatik) basılan notalar PC klavyesinde olduğu gibi aktif track'e yazılır.
+- **Piyano yüksekliği** (üst kenardaki tutamaç şeridini sürükleyerek 44..150 px; PC'de fare, Android'de parmak); pattern alanı buna göre otomatik küçülür / büyür.
+- Android pinch zoom sınırı **1x..5x**.
+
+---
+
+## [4.1.13] — 2026-11-28 — DISK OP Refactor, Master Volume Slider, MIDI Osiloskoplari, Android Piyano Touch
+
+### MIDI / SF2 / Synth / VSTi kanallarında osiloskop ve VU
+- `PT4Vst::render` her kanalın (track) eklenti çıkışını 4:1 filtreleyip kanal başına scope tamponuna yazar (`trackScope`); `PT4Audio::fillBuffer` bunu libpt4 scope'una ve kanal seviyesine ekler. Artık MIDI çalarken tüm kanal osiloskopları / çizgi osiloskopları / VU çubukları çalışır (önceden libpt4'ün boş sample'ları yüzünden sessizdi). Analyzer ve spektrum zaten nihai miks'ten çalışıyordu.
+
+### DISK OP ekranı yeniden düzenlendi (`pt4_ui.cpp`)
+- Sol panel 4 kolon x 11 satırlık yeni düğme ızgarası: **LOAD** (WAV / MODULE / SONG / TRACK / SAMPLE / PATTERN satırlarında LOAD + SAVE), **LOAD VSTI / SF2 / SYNTH / FX / VST FX** (seçili dosya .dll / .sf2 ise doğrudan, değilse menü; sağ tık = kaldır), MODS / SMPS / HOME / DEVICES kısayolları, PATH / FREE / FILE / MASK.
+- Gereksiz PACKING (PP20) ve MODFORM (IFF) düğmeleri, "NOT AVAILABLE ON PC" hücreleri ve 16 sürücü hücresi kaldırıldı (sürücüler DEVICES menüsünde).
+- Listenin en üstünde **`..`** satırı: çift tık (veya sağ tık) = PARENT; gezinirken geldiğimiz klasör seçili kalır.
+- Liste sağında klasik Amiga **kırmızı dikey scrollbar** (sürüklenebilir tutamaç).
+
+### Master volume slider
+- Üst panelde (x 307..318, y 1..43) kırmızı Amiga tutamaçlı dikey slider: sürükle = genel ses, sağ tık = %100. Ses artık nihai miks'e (şarkı + SF2/Synth/VSTi + sample önizleme) uygulanır.
+
+### Android
+- Sanal klavyedeki **BACKSPACE** artık prompt, PATHS ve DISK OP FILE kutularında karakter siler.
+- **Piyano doğrudan dokunmatik**: tuşa dokun = çal (çoklu parmak), tek parmak yatay kaydır = yumuşak kaydırma (fling), iki parmak pinch = tuş boyutu zoom (1x..3x). Piyano dışındaki her şey mevcut artımlı mouse modunda kalır; mod geçiş tuşu gerekmez. PC'de fare tekerleği piyanoyu kaydırır.
+
+---
+
+## [4.1.12] — 2026-11-27 — 120 Notalık Hücre Modeli, Tek Merkezli Nota↔Periyot, S3M ve IT Uyumluluğu
+
+### Nota modeli (`pt4_types.h/.cpp`, `pt4_tracker.cpp`)
+- **Hücre notası artık 1..120** ve IT / MIDI ölçeğinde (`nota = MIDI + 1`): `49 = C-1` (periyot 856) … `84 = B-3` (113) klasik 3 oktav; `61 = C-2` sample'ın kendi hızı (XM C-4, IT C-5, S3M C-4); `1` = C-1'in 4 oktav altı, `120` = B-6. Oktav numaraları −3..6; adlar `c-1`, `c#2`... (C-0'ın altı küçük harf).
+- **Tek yerde nota↔periyot**: `pt4_note_to_period`, `pt4_period_to_note`, `pt4_period_to_note_ext`, `pt4_note_fold`, `pt4_build_note_names` (diyez/bemol).
+- **XM "oktav bandı" hack'i ve `PT4Sample.noteOffset` kaldırıldı.** Her XM/S3M/IT sample'ı tek slot; nota = XM `k+12`; sample'ın `relNote`, finetune ve C5Speed'i tam yarım ton kaymaya (nota kaydırma) + 1/8 yarım ton finetune'a dönüşür (PAL düzeltmesi dahil). 131070 baytı aşan sample küçültülür ve perde telafi edilir. 63 sample slotu (PT4X bloğu).
+- **Motor (`libpt4`) "xnote" kipi** (yalnızca çalma, host uzantısı): nota numaraları `PTXN` alt bilgisiyle taşınır; kanal periyodu 1/4 Paula birimi, kayma/vibrato/arpej/glissando buna göre ölçeklenir. Tüm notaları 49..84 içinde olan şarkılar klasik MOD olarak (bit-bit aynı) çalınır. Test: 22 MOD'dan 19'u eski yola göre özdeş (kalan 3: DYN/15 sample/kesik dosya, önceden de aynı); perde testi n=1..120 → ±4 cent (en yüksek 3 nota ±15 cent, periyot çözünürlüğü).
+- **`.mod` kaydı**: 49..84 dışı notalar oktav katlanarak klasik aralığa alınır ve durum çubuğunda sayısı bildirilir; 32..63. sample'lar `PT4X` bloğuyla kaydedilir/okunur.
+- **VSTi**: `pt4_event.note` eklendi, MIDI notası = `nota − 1` (eski perde türetmesi kaldırıldı).
+- **Klavye / piyano**: PC tuşları oktavı −3..6; ekran piyanosu notaları 13..108 (XM C-0..B-7 tam) gösterir.
+- `.xmod` sürüm 2 (yeni nota ölçeği; sürüm 1 okunurken +48 eklenir, `NOFS` bölümü kaldırıldı).
+
+### S3M ve IT (`pt4_modformats.cpp`, yeni)
+- **İçe aktarma**: `.s3m` (PCM, BCD pattern break, tüm efekt harfleri → MOD efektleri, efekt belleği, ince/ekstra ince kaydırmalar, `S` alt komutları, `V` genel ses), `.it` (örnek ve enstrüman kipi, nota→sample tablosu, IT214/IT215 sıkıştırmalı sample'lar, 8/16 bit, delta, ping-pong, değişken satır sayısı, ses sütunu, 64 kanal → ≤32). Varsayılan panning ilk notada `8xx` ile eklenir.
+- **Dışa aktarma**: `.s3m` ve `.it` (sample kipli). Disk menüsü, dosya süzgeçleri, Windows dosya iletişim kutusu, komut satırı ve `--script load` güncellendi.
+- Gerçek dosyalarla yükleme/çalma testi: `aryx.s3m`, `K_WANDER.S3M`, `SPRING.S3M`, `ash_technodancer.it`, `Touch the Sky.it` + 5 XM. Sentetik gidiş-dönüş testi (S3M/IT/XM/XMOD/MOD): nota, sample, efekt ve PCM verisi birebir.
+
+### Android
+- Aynı kaynaklar `protracker4_android` içine eşitlendi (`CMakeLists.txt`'ye `pt4_modformats.cpp` eklendi). APK derlenmedi; Android Studio / `build_apk.ps1` ile derlenmelidir.
+
+---
+
+## [4.1.11] — 2026-11-27 — Piyano Klavyesi: Çalarken Tuş Gösterimi ve 8 Oktav
+
+- **Çalma sırasında tuş vurgusu** (`pt4_ui.cpp`, `collectPlayingKeys`): Parça çalarken ekran piyanosunda, seçili sample'ın (herhangi bir track'te) ve aktif track'in (imleç kanalı) o an duyulan notaları yeşil renkte basılı görünür. Nota, aynı kanalda sonraki nota / `C00` kesmesi gelene kadar; PCM sample'larda ayrıca kanal seviyesi sıfırlanana (sample bitene) kadar basılı kalır. Canlı çalınan tuşlar yine sarıdır.
+- **8 oktav (96 tuş)**: Piyano 6 oktavdan 8 oktava çıkarıldı. Desen oktavları (C-1..B-3) ortada, altında 3 oktav (`C<2`, `C<1`, `C-0`), üstünde `C-4..B-6`. Tuş genişliği 30→22 px (1280 px ekrana sığar). Gri tuşlar hâlâ "desene kaydedilemeyen" aralıktır.
+- **Gerçek perde gösterimi**: `PT4Sample.noteOffset` (yarım ton) eklendi; XM içe aktarırken oktav bandının kaymasından hesaplanır (`gerçek nota = hücre notası + noteOffset`). Piyano XM'in gerçek C-0..B-7 perdesini gösterir. `.xmod` dosyasına isteğe bağlı `NOFS` bölümüyle kaydedilir (eski okuyucular yok sayar); `.mod`/`.xm` dışa aktarımında tutulmaz. Yeni sample yüklenince / MOD2SAMPLE yapılınca sıfırlanır.
+- **Geliştirici test harness'ı** (`main.cpp --script`): `load` artık `.xm` / `.xmod` dosyalarını da açar; `sleep`, `sample`, `channel` komutları eklendi.
+
+---
+
+## [4.1.10] — 2026-11-27 — XM Oktav Aralığı (C-0..B-7) Doğru Perde, Proje Yolu Temizliği
+
+### XM'de 3 oktav sınırının aşılması (`pt4_formats.cpp`)
+- **Tespit**: Tracker hücresi yalnızca `1..36` (C-1..B-3, 3 oktav) not tutabiliyor; XM ise 96 nota (C-0..B-7, 8 oktav). Eski içe aktarma sınır dışı notaları oktav katlayarak (`n±12`) yerleştiriyordu; `Congo Nights.xm` gibi dosyalarda düşük oktavlı notalar 1-3 oktav yanlış perdede çalıyordu. XM motoru zaten `NOTES EXT` periyotlarını destekliyor ancak hücre modeli bunları taşıyamıyor.
+- **Çözüm — oktav bantları**: Her XM sample'ı kullanılan nota aralığına göre 3 oktavlık "bantlara" bölünür. Bant, sample'ın `2^(W/12)` oranında yeniden örneklenmiş kopyasıdır: düşük notalar için yukarı örneklenmiş (kübik interpolasyon), yüksek notalar için aşağı örneklenmiş (alan ortalamalı, aliasing yok) kopya. Böylece C-0'dan B-7'ye her notanın perdesi birebir korunur. Yukarı örnekleme 131070 bayt sınırını aşmayacak şekilde sınırlandırılır.
+- **Bant seçimi**: Her notanın slotu, kullanılan en yakın bant ile (nota + enstrüman + keymap) belirlenir; slot yetersizse (31) en az kullanılan bantlar elenir.
+- **Pencere dışına çıkan glide'lar**: Hedef notası çalan sample'ın penceresinin dışında kalan `3xx/5xy/Fx` kaymaları, hedef notanın kendi bandından yeniden tetiklenir (perde doğru, kayma kaldırılır).
+- **PAL/NTSC düzeltmesi**: XM C-4 = 8363 Hz, Amiga PAL C-2 = 8287 Hz (-16 cent); her sample'a +1 finetune adımı eklendi.
+- **Doğrulama**: C-0..C-7 sentetik sinüs testi (8 nota) — hepsi doğru oktavda (oran 0.991 → PAL farkı düzeltilmeden önceki değer). 5 gerçek XM dosyasında hatalı oktav katlanması: `Congo Nights` 436→0, `2 Hard 2 Think` 639→0, `303rd Dimension` 20 nota (34 bant > 31 slot), diğerleri 0.
+- `PT4_XM_DEBUG=1` ortam değişkeni ile içe aktarma özeti stderr'e yazdırılabilir.
+
+### Derleme / proje yolu
+- `C:\pt4work` junction'ı kaldırıldı; çalışma doğrudan `Desktop\Protracker 4.1` içinde.
+- `CMakeLists.txt`: MinGW `windres` aracı boşluk içeren `-I` yollarında çöktüğü için (yol: `Protracker 4.1`) RC derleme kuralından include dizinleri çıkarıldı (`pt4_resource.rc` yalnızca yanındaki `pt4_icon.ico`'yu kullanır).
+
+---
+
+## [4.1.9] — 2026-11-27 — XM Oynatma, Ses Seviyesi, Enstrüman Doğruluğu ve FX İcra Düzeltmeleri
+
+### XM Ses Seviyesi ve Stereo Panning (`libpt4/src/voice.c`, `replay.c`, `pt4_internal.h`)
+- **Çoklu Kanal Ses Seviyesi Düzeltmesi**: `libpt4/src/voice.c` içinde 4'ten fazla kanallı wide/XM dosyalarında `L * 4 / 32` (-18 dB) ölçeklemesi kaldırıldı; gerçek kanal sayısına (`s->nch`) göre algısal karekök kazanç tablosu + yumuşak soft-knee limiter eklendi (XM parçaları +10 ile +18 dB daha güçlü, clipping olmadan çalar).
+- **Gerçek Stereo Panning (`8xx` & `E8x`)**: `libpt4` motoruna kanal bazlı `pan[32]` desteği eklendi; XM `8xx` ve `E8x` panning komutları artık yok sayılmıyor, gerçek zamanlı stereo miksere uygulanıyor.
+
+### XM Enstrüman & Sample Doğruluğu (`pt4_formats.cpp`)
+- **Relative Note (`relNote`) + Otomatik Yeniden Örnekleme**: 22 kHz / 44.1 kHz gibi yüksek `relNote` veya 131070 bayt üzeri XM sample'ları doğrusal enterpolasyonla doğru perdeye/uzunluğa ölçeklenir (`finetune` dahil).
+- **Çoklu Sample Enstrümanlar (`keymap[96]`) ve >31 Enstrüman Sıkıştırma**: `keymap[96]` üzerinden `(enstrüman, alt-sample)` çiftleri analiz edilip 31 ProTracker slotuna akıllıca eşlenir; 32–128 arası enstrümanlar artık bozulup kaymaz.
+- **ADPCM4 (`0xAD`) Sıkıştırma, Ping-Pong Loop ve 16-bit Yuvarlama**: OpenMPT/ModPlug ADPCM4 sample'ları çözülür, ping-pong (çift yönlü) loop'lar ileri loop'a açılır, 0 uzunluklu loop'ların vızıltı yapması engellenir.
+- **Değişken Pattern Uzunluğu**: 64 satırdan kısa XM pattern'lerinin son satırına `D00` eklenir; 64 satırdan uzun (ör. 80, 128 satır) pattern'ler otomatik olarak 64 satırlık parçalara bölünür ve `Bxx` sıçramaları güncellenir.
+
+### XM Efekt Hafızası, Volume Sütunu ve Genişletilmiş Efektler
+- **XM Efekt Hafızası**: Kanal bazlı hafıza ile `100`, `200`, `A00`, `500`, `600`, `E10`, `E20`, `EA0`, `EB0`, `900`, `R00` komutları artık önceki sıfır-dışı parametreyi koruyup doğru icra eder.
+- **Tam Volume Sütunu (`0x10..0xFF`)**: Set Volume, Vol Slide Up/Down (3xx/4xx ile birleşerek 5xy/6xy olur), Fine Vol Up/Down (`EAx`/`EBx`), Vibrato Speed/Depth (`4xy`), Panning (`8xx`) ve Tone Portamento (`3xx`).
+- **Genişletilmiş XM Efektleri (`G..Z`)**: `Gxx` (Global Vol), `Hxy` (Global Vol Slide), `Kxx` (Key-Off -> `ECx`), `Pxy` (Pan Slide), `Rxy` (Multi-Retrig -> `E9y`), `Txy` (Tremor -> `7xy`), `X1x`/`X2x` (Extra Fine Porta -> `E1x`/`E2x`).
+- **Başlangıç Speed / Tempo**: XM başlığındaki `defSpeed` ve `defTempo` değerleri ilk pattern'in 0. satırına `Fxx` olarak enjekte edilir.
+
+---
+
+## [4.1.8] — 2026-11-27 — SF2 Yönetimi, Genel SF2, MIDI / XM / XMOD Formatları ve Tam WAV Render
+
+### SoundFont 2 (SF2) Klasör, Tekil Preset Combo ve Genel SF2
+- **Ayrı SF2 Klasörü (`SF2 FOLDER`)**: `PATHS` ayar ekranına (5 satırlı yeni düzen) ayrı `SF2 FOLDER` tanımı eklendi ve `pt4_paths.cfg` (5 satır) kalıcı hâle getirildi.
+- **Tekil SF2 Enstrüman & Combo Seçici**: Enstrüman olarak bir `.sf2` dosyası seçildiğinde doğrudan ilk preset atanır ve ayar paneli açılır. Ayar panelinde `PRESET [ < ] [ 000 Preset Adı v ] [ > ]` combo barı eklendi; `<`/`>` ile canlı preset değiştirilebilir, ortadaki combo kutusuna tıklanarak tüm bank/preset listesi sayfalı açılır menüden seçilebilir.
+- **Genel SF2 (`GENERAL SF2`) ve Canlı Değişim**: `PATHS` penceresine ve `SYNTH/SF2/VSTI` menüsüne `GENERAL SF2` seçimi eklendi. Ayarlardan Genel SF2 değiştirildiğinde parçadaki tüm aktif SF2 enstrümanları anında yeni SoundFont dosyasına (`PT4Vst::replaceSf2File`) geçer (aynı bank/preset korunur, yoksa en yakın geçerli preset seçilir).
+
+### Yeni Dosya Formatları ve Formatlar Arası Dönüşüm (`pt4_formats.h/.cpp`)
+- **MIDI (`.mid`) Okuma & Yazma**:
+  - SMF Type 0 / Type 1 import (tempo, track name, program change, bank select, note on/off, velocity, ch 10 davul desteği, 4–32 kanal otomatik ölçekleme).
+  - MIDI yüklenirken kullanılan tüm enstrümanlar tanımlı `GENERAL SF2` dosyasından otomatik olarak `sf2:<dosya>#<bank>#<prog>` şeklinde enstrüman listesine eklenir (Genel SF2 tanımlı değilse yerleşik `synth:` karşılığı atanır).
+  - Tracker şarkısını SMF Type 1 `.mid` olarak dışa aktarma (tempo, program change, velocity, note on/off).
+- **MOD'a Otomatik Sample Bake (`pt4_bake_instruments_for_mod`)**:
+  - `.mod` (veya `.xm`) olarak dışa aktarılırken PCM verisi boş olan SF2 / Synth / VSTi enstrümanları otomatik olarak C-2 (8287.14 Hz) 8-bit imzalı PCM sample olarak render edilir; klasik Amiga/ProTracker oynatıcılarda eksiksiz çalar.
+- **FastTracker II (`.xm`) Okuma & Yazma**:
+  - XM v1.04 import (8-bit & 16-bit delta-kodlu sample, sıkıştırılmış pattern verisi, 4–32 kanal) ve export (SF2/Synth otomatik bake destekli).
+- **Özel `.xmod` Formatı (`PT4XMOD\0` v1)**:
+  - MOD yapısından yola çıkarak genişletilmiş enstrüman & FX mimarisi: şarkı başlığı, pattern sırası, yazar/açıklama bilgileri, tüm pattern'ler, 64 enstrümanın PCM verisi + Synth/SF2/VSTi atamaları + ikili parametre/state blokları ve 32 kanal Track FX zinciri + state blokları tek dosyada saklanır.
+- **Tüm Formatlar Arası Dönüşüm Menüsü**:
+  - `DISK OP` ve `Ctrl+O` artık `.mod`, `.xmod`, `.xm`, `.mid` dosyalarını tek listeden açar.
+  - Kaydetme (`SAVE`) sırasında uzantı belirtilmemişse `.MOD`, `.XMOD`, `.XM`, `.MID`, `.WAV` dönüşüm menüsü açılır.
+
+### Tam Karışımlı WAV Render (VSTi + SF2 + Synth + FX)
+- `saveWavFile` güncellendi: parçada VSTi, SF2, Synth veya Built-in/VST FX aktifse offline render sırasında `PT4Vst::render(...)` üzerinden tüm enstrüman ve efekt zinciri 48 kHz 16-bit stereo WAV dosyasına eksiksiz işlenir.
+
+---
+
+## [4.1.7] — 2026-11-27 — Canlı Visualizer, Dinamik Kanal Scope ve EDIT Modu İyileştirmeleri
+- **Canlı Çalımda Visualizer**: `pt4_audio.cpp` (PC & Android) güncellendi; şarkı durdurulmuşken klavye/piyano/VSTi/SF2/Synth ile canlı çalındığında 5 görselleştirici modunun tamamı (Stereo Scope, Multi-Channel Scope, Spectrum, VU Bars, Oscilloscope) anlık tepki verir.
+- **Dinamik Kanal Sayısı**: `PT4Graphics::draw8ChannelScopes` 1–32 kanal arasında aktif kanal sayısına göre dinamik ızgara çizer.
+- **EDIT Modunda Hex Sütun Koruması**: İmleç efekt/sample sütunundayken nota tuşuna basıldığında canlı ses çalar ve kullanıcıyı nota sütununa yönlendirir.
+
+---
+
+## [4.1.6] — 2026-11-27 — Slider Panel, VSTi Klavye Hook ve Piyano Oktav Kontrolü
+- **Sürüklenebilir Slider Paneli (`ProcPanel`)**: Sayısal metin girişleri yerine fare/dokunmatik ile sürüklenebilir kaydırıcılar ve anlamlı değer etiketleri (`SAW`, `LOWPASS` vb.) eklendi.
+- **VSTi Penceresi Odaktayken PC Klavyesi**: `WH_KEYBOARD` hook (`pt4_vst.cpp`) ve `WM_APP+2/3` (`main.cpp`) ile VST2 eklenti penceresi açıkken PC klavyesinden nota çalınabilmesi sağlandı.
+- **Oktav Geçişleri**: Piyano klavyesi sağ tık, Numpad `*`/`/` ve üst oktav sekmeleriyle 1–7 oktav kontrolü.
+
+---
+
+## [4.1.5] — 2026-11-27 — Yerleşik DSP Rack (18 FX, Rebirth Synth, SoundFont 2) — PC & Android
+- **`pt4_dsp_fx.cpp`**: 18 dahili gerçek zamanlı DSP efekti (Reverb, Delay, Chorus, Flanger, Phaser, Distortion, Bitcrusher, EQ, Compressor, Auto-Filter, Tremolo vb.) eklendi.
+- **`pt4_dsp_synth.cpp`**: 8 ses polifonik, 20 parametreli, 11 kategoride 222 hazır presetli Rebirth tarzı yerleşik synthesizer eklendi.
+- **`pt4_dsp_sf2.cpp`**: Harici kütüphane gerektirmeyen tam SoundFont 2 (`.sf2`) okuyucu ve polifonik oynatıcı eklendi.
+- **Android Entegrasyonu**: Tüm DSP, Synth ve SF2 motoru Android (`protracker4_android`) portuna entegre edildi.
+
+---
+
+## [4.1.4] — Önceki Sürümler — Çekirdek ProTracker 4.1 Native (PC x64/x86 & Android)
+- Klasik ProTracker MOD motoru (`libpt4`), 4–32 kanal genişletmesi, VST2 32-bit/64-bit host (`PT4Vst`), çoklu kanal mikser, piyano klavyesi, sample editörü, 5 görselleştirici modu ve Android SDL2/JNI dokunmatik port.
