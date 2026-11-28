@@ -2,7 +2,29 @@
 
 ProTracker 4.1.2'nin Windows için yazılmış native sürümü. C++17, Win32 ve `libpt4`. Piksel piksel Amiga yüzü, 48 kHz'de 32 kanala kadar ses, ve o yüzün arkasına eklenen bir enstrüman stüdyosu: SoundFont, yerleşik synthesizer, VST2 ve on sekiz efekt.
 
-Ekran görüntüleri ve video buraya eklenecek.
+## Ekran görüntüleri
+
+![Ana ekran, 32 kanal ve analyzer](screenshots/01-ana-ekran.jpg)
+
+*Ana ekran. 32 kanal, kanal VU'ları ve analyzer.*
+
+![Setup: 32 kanal, 48 kHz WaveOut](screenshots/02-setup.jpg)
+
+*Setup. 32 kanal, miks 48 kHz, çıkış Win32 WaveOut.*
+
+![Disk Op ve 32 kanal osiloskop](screenshots/03-diskop.jpg)
+
+*Disk Op. XM, S3M ve IT aynı listede; sağda 32 kanal osiloskop.*
+
+![Sampler ve çizgi spektrum](screenshots/04-sampler.jpg)
+
+*Sampler ve çizgi spektrum.*
+
+![Piyano ve 32 kanal çizgi osiloskop](screenshots/05-piyano.jpg)
+
+*Piyano açık. Çalan nota yeşil; üstte 32 kanalın çizgi osiloskopları.*
+
+Video buraya eklenecek.
 
 Geliştirme günlüğü: [CHANGELOG.md](CHANGELOG.md). Port notları: [README_PORT.md](README_PORT.md).
 
