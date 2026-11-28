@@ -26,6 +26,13 @@ ProTracker 4.1.2'nin Windows için yazılmış native sürümü. C++17, Win32 ve
 
 Video buraya eklenecek.
 
+## İndir
+
+Hazır programlar [v4.1.15 Assets](https://github.com/hamdiozkan/protracker4/releases/tag/v4.1.15) bölümünden iner.
+
+- [Protracker41-Windows-Edition-x64.exe](https://github.com/hamdiozkan/protracker4/releases/download/v4.1.15/Protracker41-Windows-Edition-x64.exe)
+- [Protracker41-Windows-Edition-x86.exe](https://github.com/hamdiozkan/protracker4/releases/download/v4.1.15/Protracker41-Windows-Edition-x86.exe)
+
 Geliştirme günlüğü: [CHANGELOG.md](CHANGELOG.md). Port notları: [README_PORT.md](README_PORT.md).
 
 ## Yüz hâlâ ProTracker
