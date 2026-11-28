@@ -1,1 +1,24 @@
 ProTracker41
+
+# Windows port: build output, local state, and copies that are not source
+protracker4-main/
+protracker4_android/
+protracker4_cpp/build/
+protracker4_cpp/SF2/
+protracker4_cpp/VSTI/
+_build_x64/
+_build_x86/
+_build_diag/
+_backup_pre_note120/
+*.exe
+*.dll
+*.obj
+*.pdb
+*.ilk
+*.sf2
+pt4_config.cfg
+pt4_paths.cfg
+pt4_window.cfg
+pt4_vstcache.txt
+pt4_vst_log.txt
+pt4_plst.txt

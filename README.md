@@ -14,6 +14,14 @@ editor you know.
 Get it from Aminet (`mus/edit/ProTracker-4.1.lha`) or from the releases on
 GitHub. Keep your old ProTracker and work on copies of important songs.
 
+## Windows port
+
+This fork adds a native Windows C++ port in `protracker4_cpp/` (C++17, Win32,
+the `libpt4` replayer). Build steps, keyboard shortcuts, and the port notes
+are in [README_PORT.md](README_PORT.md). Development history:
+[CHANGELOG.md](CHANGELOG.md). The Amiga screenshots, description, and
+licences below are the original project's.
+
 ## what it does
 
 - Pattern editor for 1 to 32 tracks (9 to 32 with the AmiGUS), 64 rows, up
