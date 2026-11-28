@@ -1,22 +1,16 @@
-# ProTracker 4.1.2
+# Protracker 4.1 Windows Edition
 
-Amiga music tracker. 68000 to 68060, Kickstart 2.04 or newer, 1 MB chip RAM.
-By Tom Beyer, Oliver Ickler, Haavard Pedersen and Akustikrausch (Andreas Wendorf), 2026.
+Native Windows port of ProTracker 4.1.2. C++17, Win32, and the `libpt4`
+replayer. The program runs on Windows.
 
-ProTracker 4.1.2. Up to 32 channels, graphics cards, sound cards, and the
-editor you know.
+Screenshots and a video of this edition will be added here.
 
-Get it from Aminet (`mus/edit/ProTracker-4.1.lha`) or from the releases on
-GitHub. Keep your old ProTracker and work on copies of important songs.
+Build steps, keyboard shortcuts, and port notes: [README_PORT.md](README_PORT.md).
+Development history: [CHANGELOG.md](CHANGELOG.md).
 
-## Windows port
-
-This fork adds a native Windows C++ port in `protracker4_cpp/` (C++17, Win32,
-the `libpt4` replayer). Build steps, keyboard shortcuts, and the port notes
-are in [README_PORT.md](README_PORT.md). Development history:
-[CHANGELOG.md](CHANGELOG.md). Screenshots and a video of this Windows port
-will be added here. The description and licences below are the original
-project's.
+Based on ProTracker 4.1.2 by Tom Beyer, Oliver Ickler, Haavard Pedersen and
+Akustikrausch (Andreas Wendorf). The notes below describe that program.
+The licence is at the end of this file.
 
 ## what it does
 
