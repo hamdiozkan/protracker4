@@ -568,6 +568,8 @@ bool pt4_load_xm(const std::string& path, PT4Tracker& tr, std::string& err) {
         char name[23] = {};
         uint8_t keymap[96] = {};
         std::vector<XmSmp> smps;
+        PT4Env env;
+        bool hasEnv = false;
     };
     std::vector<XmInst> rawInsts(numInsts + 1);
 
@@ -581,6 +583,25 @@ bool pt4_load_xm(const std::string& path, PT4Tracker& tr, std::string& err) {
         if (shSize < 40) shSize = 40;
         if (nSmps > 0 && ihSize >= 33 + 96) {
             std::memcpy(xi.keymap, d.data() + pos + 33, 96);
+        }
+        if (nSmps > 0 && ihSize >= 241) {
+            const uint8_t* b = d.data() + pos;
+            int nvol = b[225];
+            uint8_t vtype = b[233];
+            if (nvol > 12) nvol = 12;
+            if ((vtype & 1) && nvol >= 1) {
+                xi.hasEnv = true;
+                xi.env.flags = (uint8_t)(1 | ((vtype & 2) ? 2 : 0) | ((vtype & 4) ? 4 : 0));
+                xi.env.npts = (uint8_t)nvol;
+                xi.env.sus = b[227];
+                xi.env.lpb = b[228];
+                xi.env.lpe = b[229];
+                xi.env.fade = rdLE16(b + 239);
+                for (int k = 0; k < nvol; ++k) {
+                    xi.env.tick[k] = rdLE16(b + 129 + k * 4);
+                    xi.env.value[k] = (uint8_t)std::min(64, (int)rdLE16(b + 131 + k * 4));
+                }
+            }
         }
         pos += ihSize;
         if (nSmps == 0) continue;
@@ -781,6 +802,7 @@ bool pt4_load_xm(const std::string& path, PT4Tracker& tr, std::string& err) {
 
     // ---- 4. Build the song & fit the samples ----
     tr.newSong(numCh);
+    tr.beginModern(64, 0, 0);
     tr.setSongName(nameBuf);
     tr.setSpeed(defSpeed);
     tr.setTempo(defTempo);
@@ -871,6 +893,11 @@ bool pt4_load_xm(const std::string& path, PT4Tracker& tr, std::string& err) {
         }
         slotNoteShift[slot] = shift;
         slotPan[slot]       = xs.pan;
+        if (xi.hasEnv) {
+            PT4Env ev = xi.env;
+            ev.slot = (uint8_t)slot;
+            tr.addEnvelope(ev);
+        }
     }
 
     // ---- 5. Expand patterns (>64 rows split into chunks) & build order map ----
@@ -918,9 +945,9 @@ bool pt4_load_xm(const std::string& path, PT4Tracker& tr, std::string& err) {
         uint8_t fineVolUp = 0, fineVolDn = 0, retrig = 0, offset = 0;
         uint8_t pan = 128;
         bool panSent = false;
+        uint8_t tremor = 0, gslide = 0;
     };
     std::vector<ChMem> chMem(numCh);
-    int globalVol = 64;
     int foldedNotes = 0, totalNotes = 0, foldedPorta = 0, droppedPortas = 0;
 
     for (size_t ptIdx = 0; ptIdx < slices.size(); ++ptIdx) {
@@ -996,9 +1023,7 @@ bool pt4_load_xm(const std::string& path, PT4Tracker& tr, std::string& err) {
                         break;
                     }
                     case 0x0C: {
-                        int v = std::clamp((int)prm, 0, 64);
-                        if (globalVol < 64) v = (v * globalVol) / 64;
-                        outFx = 0x0C; outPrm = (uint8_t)v;
+                        outFx = 0x0C; outPrm = (uint8_t)std::clamp((int)prm, 0, 64);
                         break;
                     }
                     case 0x0D: outFx = 0x0D; outPrm = prm; break;
@@ -1014,15 +1039,13 @@ bool pt4_load_xm(const std::string& path, PT4Tracker& tr, std::string& err) {
                     }
                     case 0x0F: outFx = 0x0F; outPrm = prm; break;
                     // ---- XM Extended Effects (G..Z, fx >= 16) ----
-                    case 16: // Gxx: Set Global Volume (0..64)
-                        globalVol = std::clamp((int)prm, 0, 64);
-                        if (globalVol == 0) { outFx = 0x0C; outPrm = 0; }
+                    case 16: // Gxx: set global volume. Played by the modern engine, not baked into the cells.
+                        dst.mcmd = 2; dst.mprm = (uint8_t)std::clamp((int)prm, 0, 64);
                         break;
-                    case 17: { // Hxy: Global Volume Slide
-                        int up = prm >> 4, dn = prm & 0x0F;
-                        globalVol = std::clamp(globalVol + (up ? up * 4 : -dn * 4), 0, 64);
+                    case 17: // Hxy: global volume slide, every tick
+                        if (prm) m.gslide = prm;
+                        dst.mcmd = 3; dst.mprm = prm ? prm : m.gslide;
                         break;
-                    }
                     case 20: // Kxx: Key-Off at tick xx -> ECx (Note Cut)
                         outFx = 0x0E; outPrm = (uint8_t)(0xC0 | std::min<uint8_t>(15, prm));
                         break;
@@ -1039,8 +1062,9 @@ bool pt4_load_xm(const std::string& path, PT4Tracker& tr, std::string& err) {
                         if (ticks > 0) { outFx = 0x0E; outPrm = (uint8_t)(0x90 | ticks); }
                         break;
                     }
-                    case 29: // Txy: Tremor -> Tremolo approximation 7xy
-                        outFx = 0x07; outPrm = prm;
+                    case 29: // Txy: tremor. On for x+1 ticks, off for y+1. Not tremolo.
+                        if (prm) m.tremor = prm;
+                        dst.mcmd = 1; dst.mprm = prm ? prm : m.tremor;
                         break;
                     case 33: { // X1x / X2x: Extra Fine Porta Up / Down -> E1x / E2x
                         uint8_t sub = prm >> 4, val = prm & 0x0F;
@@ -1056,9 +1080,7 @@ bool pt4_load_xm(const std::string& path, PT4Tracker& tr, std::string& err) {
                 // Resolve XM Volume Column (0x10..0xFF)
                 bool fxEmpty = (outFx == 0 && outPrm == 0);
                 if (xc.vol >= 0x10 && xc.vol <= 0x50) {
-                    int v = (int)(xc.vol - 0x10);
-                    if (globalVol < 64) v = (v * globalVol) / 64;
-                    if (fxEmpty) { outFx = 0x0C; outPrm = (uint8_t)v; fxEmpty = false; }
+                    dst.vol = (uint8_t)(xc.vol - 0x10);
                 } else if (xc.vol >= 0x60 && xc.vol <= 0x6F) { // Vol slide down
                     uint8_t v = xc.vol & 0x0F;
                     if (outFx == 0x03)      { outFx = 0x05; outPrm = v; }
@@ -1090,10 +1112,8 @@ bool pt4_load_xm(const std::string& path, PT4Tracker& tr, std::string& err) {
                     if (fxEmpty && !portaDropped) { outFx = 0x03; outPrm = tp; fxEmpty = false; }
                 }
 
-                // Key-off (note 97) -> C00 if no stronger effect occupies the slot
-                if (keyOff && fxEmpty) {
-                    outFx = 0x0C; outPrm = 0; fxEmpty = false;
-                }
+                // Key-off releases the envelope. A note without an envelope is silenced by the player.
+                if (keyOff && dst.mcmd == 0) dst.mcmd = 4;
 
                 // Apply instrument default panning on first note if effect slot is free
                 if (fxEmpty && dst.note > 0 && activeSlot >= 1 && activeSlot < PT4_MAX_SAMPLES && !m.panSent && numCh > 4) {
@@ -1169,7 +1189,11 @@ bool pt4_save_xm(const std::string& path, PT4Tracker& tr, std::string& err) {
     std::string title = tr.getSongName();
     for (int i = 0; i < 20; ++i) out.push_back(i < (int)title.size() ? (uint8_t)title[i] : ' ');
     out.push_back(0x1A);
+#ifdef PT4_ANDROID
     const char* trkName = "ProTracker 4.1 Nat  ";
+#else
+    const char* trkName = "PT 4.1 Windows Ed.  ";
+#endif
     out.insert(out.end(), trkName, trkName + 20);
     wrLE16(out, 0x0104); // version 1.04
     wrLE32(out, 276);    // header size

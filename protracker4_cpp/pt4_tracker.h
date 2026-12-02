@@ -233,6 +233,13 @@ public:
     int getSpeed() const { return m_speed; }
     void setSpeed(int speed);
 
+    // XM / S3M / IT playback that ProTracker has no effect for: envelopes, tremor, global volume.
+    // tremorStyle 0 = on x+1 / off y+1 (XM, S3M). 1 = on x / off y (IT).
+    // slideStyle 0 = FT2 global slide (high nibble wins). 1 = IT (low nibble wins, range 0..128).
+    void beginModern(uint8_t gvol, uint8_t tremorStyle, uint8_t slideStyle);
+    void addEnvelope(const PT4Env& env);
+    void clearModern();
+
     // Cell accessor
     PT4Cell& getCell(int pattern, int row, int chan);
     const PT4Cell& getCell(int pattern, int row, int chan) const;
@@ -278,11 +285,14 @@ private:
 
     std::vector<PT4Pattern> m_patterns;
     PT4Sample m_samples[PT4_MAX_SAMPLES];
+    bool m_modern = false;
+    uint8_t m_gvol = 64, m_tremorStyle = 0, m_slideStyle = 0;
+    std::vector<PT4Env> m_envs;
 
     int m_curOrder;
     int m_curRow;
     int m_curChannel;
-    int m_curDigit; // 0: note, 1: smp high, 2: smp low, 3: effect, 4: param high, 5: param low
+    int m_curDigit; // 0 note, 1-2 sample, 3-4 volume, 5 effect, 6-7 param.
 
     int m_selectedSample; // 1..63
     int m_octave;         // -3..6 (1 = C-1 row of the classic octaves)

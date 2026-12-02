@@ -174,15 +174,16 @@ struct SrcPat { int rows = 64; std::vector<SrcCell> cells; };   // rows * channe
 
 struct ChState {
     int lastInst = 0, lastNote = -1;
-    uint8_t mVol = 0, mPorta = 0, mTone = 0, mVib = 0, mArp = 0, mOff = 0, mRetrig = 0, mTrem = 0, mTremor = 0;
+    uint8_t mVol = 0, mPorta = 0, mTone = 0, mVib = 0, mArp = 0, mOff = 0, mRetrig = 0, mTrem = 0, mTremor = 0, mGslide = 0;
     bool panSent = false;
     int pan = 128;
 };
 
 struct Fx { uint8_t cmd = 0, prm = 0; bool set = false; };
 
-// Volume slide of S3M/IT D (and K / L when plain): returns MOD effect A / EAx / EBx
-Fx volSlide(int p, ChState& m, bool allowFine) {
+// Volume slide of S3M/IT D (and K / L when plain): returns MOD effect A / EAx / EBx.
+// When both nibbles are set, Scream Tracker slides up (high nibble) and Impulse Tracker slides down (low nibble).
+Fx volSlide(int p, ChState& m, bool allowFine, bool itBothDown) {
     Fx f;
     if (p == 0) p = m.mVol; else m.mVol = (uint8_t)p;
     int hi = p >> 4, lo = p & 15;
@@ -193,7 +194,8 @@ Fx volSlide(int p, ChState& m, bool allowFine) {
     else if (lo == 15 && allowFine) { f.cmd = 0x0E; f.prm = (uint8_t)(0xA0 | hi); }
     else if (hi == 15)           { f.cmd = 0x0A; f.prm = (uint8_t)lo; }
     else if (lo == 15)           { f.cmd = 0x0A; f.prm = (uint8_t)(hi << 4); }
-    else                         { f.cmd = 0x0A; f.prm = (uint8_t)lo; }
+    else if (itBothDown)        { f.cmd = 0x0A; f.prm = (uint8_t)lo; }
+    else                         { f.cmd = 0x0A; f.prm = (uint8_t)(hi << 4); }
     f.set = true;
     return f;
 }
@@ -209,7 +211,7 @@ Fx mapEffect(bool it, int letter, int p, ChState& m, int& gvol, const std::vecto
         row = std::clamp(row, 0, 63);
         f.cmd = 0x0D; f.prm = (uint8_t)(((row / 10) << 4) | (row % 10)); f.set = true; break;
     }
-    case 4: f = volSlide(p, m, true); break;   // D
+    case 4: f = volSlide(p, m, true, it); break;   // D
     case 5: case 6: {   // E porta down / F porta up (E and F share the memory)
         if (p == 0) p = m.mPorta; else m.mPorta = (uint8_t)p;
         if (p == 0) break;
@@ -228,10 +230,10 @@ Fx mapEffect(bool it, int letter, int p, ChState& m, int& gvol, const std::vecto
         m.mVib = (uint8_t)((x << 4) | y);
         f.cmd = 0x04; f.prm = m.mVib; f.set = true; break;
     }
-    case 9: if (p) m.mTremor = (uint8_t)p; f.cmd = 0x07; f.prm = m.mTremor; f.set = true; break;   // I tremor ~ tremolo
+    case 9: break;   // I tremor is played by the modern engine, not as tremolo
     case 10: if (p) m.mArp = (uint8_t)p; f.cmd = 0x00; f.prm = m.mArp; f.set = (m.mArp != 0); break;   // J arpeggio
-    case 11: { Fx v = volSlide(p, m, false); f.cmd = 0x06; f.prm = (v.cmd == 0x0A) ? v.prm : 0; f.set = true; break; }   // K vibrato + vol slide
-    case 12: { Fx v = volSlide(p, m, false); f.cmd = 0x05; f.prm = (v.cmd == 0x0A) ? v.prm : 0; f.set = true; break; }   // L tone porta + vol slide
+    case 11: { Fx v = volSlide(p, m, false, it); f.cmd = 0x06; f.prm = (v.cmd == 0x0A) ? v.prm : 0; f.set = true; break; }   // K vibrato + vol slide
+    case 12: { Fx v = volSlide(p, m, false, it); f.cmd = 0x05; f.prm = (v.cmd == 0x0A) ? v.prm : 0; f.set = true; break; }   // L tone porta + vol slide
     case 15: if (p) m.mOff = (uint8_t)p; f.cmd = 0x09; f.prm = m.mOff; f.set = true; break;   // O sample offset
     case 17: {   // Q retrig (+ volume change)
         if (p == 0) p = m.mRetrig; else m.mRetrig = (uint8_t)p;
@@ -258,7 +260,7 @@ Fx mapEffect(bool it, int letter, int p, ChState& m, int& gvol, const std::vecto
         break;
     }
     case 20: if (p >= 0x20) { f.cmd = 0x0F; f.prm = (uint8_t)std::min(p, 255); f.set = true; } break;   // T tempo
-    case 22: gvol = std::clamp(it ? p / 2 : p, 0, 64); if (gvol == 0) { f.cmd = 0x0C; f.prm = 0; f.set = true; } break;   // V global volume
+    case 22: (void)gvol; break;   // V global volume is played by the modern engine
     case 24: f.cmd = 0x08; f.prm = (uint8_t)std::min(p, 255); m.pan = f.prm; m.panSent = true; f.set = true; break;   // X pan
     default: break;
     }
@@ -316,7 +318,6 @@ bool convertPatterns(PT4Tracker& tr, ImportCtx& cx, const std::vector<int>& srcO
     for (size_t i = 0; i < newOrders.size(); ++i) { tr.ensurePattern(newOrders[i]); tr.setOrderPattern((int)i, newOrders[i]); }
 
     std::vector<ChState> st((size_t)cx.numSrcCh);
-    int lostVol = 0;
     for (size_t pi = 0; pi < slices.size(); ++pi) {
         const Slice& sl = slices[pi];
         const SrcPat& sp = cx.pats[(size_t)sl.pat];
@@ -349,9 +350,20 @@ bool convertPatterns(PT4Tracker& tr, ImportCtx& cx, const std::vector<int>& srcO
                     dst.sample = 0;   // no sample behind this note: silent
                 }
 
+                // tremor, global volume and global volume slide stay as themselves
+                if (c.cmd == 9) {
+                    if (c.prm) m.mTremor = (uint8_t)c.prm;
+                    dst.mcmd = 1; dst.mprm = c.prm ? (uint8_t)c.prm : m.mTremor;
+                } else if (c.cmd == 22) {
+                    int mx = cx.it ? 128 : 64;
+                    dst.mcmd = 2; dst.mprm = (uint8_t)std::clamp(c.prm, 0, mx);
+                } else if (cx.it && c.cmd == 23) {
+                    if (c.prm) m.mGslide = (uint8_t)c.prm;
+                    dst.mcmd = 3; dst.mprm = c.prm ? (uint8_t)c.prm : m.mGslide;
+                }
                 // main effect
                 Fx fx;
-                if (c.cmd > 0) fx = mapEffect(cx.it, c.cmd, c.prm, m, cx.gvol, orderMap);
+                if (c.cmd > 0 && dst.mcmd == 0) fx = mapEffect(cx.it, c.cmd, c.prm, m, cx.gvol, orderMap);
                 bool fxEmpty = !fx.set;
                 uint8_t outFx = fx.cmd, outPrm = fx.prm;
 
@@ -359,10 +371,7 @@ bool convertPatterns(PT4Tracker& tr, ImportCtx& cx, const std::vector<int>& srcO
                 int v = c.vol;
                 if (v >= 0) {
                     if (!cx.it || v <= 64) {
-                        int vv = std::clamp(v, 0, 64);
-                        if (cx.gvol < 64) vv = vv * cx.gvol / 64;
-                        if (fxEmpty) { outFx = 0x0C; outPrm = (uint8_t)vv; fxEmpty = false; }
-                        else if (noteOn || c.inst > 0) ++lostVol;
+                        dst.vol = (uint8_t)std::clamp(v, 0, 64);
                     } else if (v >= 65 && v <= 74) { if (fxEmpty) { outFx = 0x0E; outPrm = (uint8_t)(0xA0 | std::min(15, v - 65)); fxEmpty = false; } }
                     else if (v >= 75 && v <= 84) { if (fxEmpty) { outFx = 0x0E; outPrm = (uint8_t)(0xB0 | std::min(15, v - 75)); fxEmpty = false; } }
                     else if (v >= 85 && v <= 94) { if (fxEmpty) { outFx = 0x0A; outPrm = (uint8_t)((v - 85) << 4); fxEmpty = false; } }
@@ -381,8 +390,9 @@ bool convertPatterns(PT4Tracker& tr, ImportCtx& cx, const std::vector<int>& srcO
                         if (fxEmpty) { outFx = 0x04; outPrm = m.mVib; fxEmpty = false; }
                     }
                 }
-                // note cut / off
-                if ((c.note == 254 || c.note == 255) && fxEmpty) { outFx = 0x0C; outPrm = 0; fxEmpty = false; }
+                // IT note off releases the envelope. A cut, and an S3M key-off, still silence the channel.
+                if (cx.it && c.note == 255 && dst.mcmd == 0) dst.mcmd = 4;
+                else if ((c.note == 254 || c.note == 255) && fxEmpty) { outFx = 0x0C; outPrm = 0; fxEmpty = false; }
 
                 // default panning of the channel / sample on its first note
                 if (fxEmpty && noteOn && !m.panSent && cx.numCh > 4) {
@@ -420,7 +430,6 @@ bool convertPatterns(PT4Tracker& tr, ImportCtx& cx, const std::vector<int>& srcO
     };
     if (cx.initSpeed != 6 && !hasSpd) inject(0x0F, (uint8_t)std::clamp(cx.initSpeed, 1, 31));
     if (cx.initTempo != 125 && !hasBpm) inject(0x0F, (uint8_t)std::clamp(cx.initTempo, 32, 255));
-    (void)lostVol;
     return true;
 }
 
@@ -551,6 +560,7 @@ bool pt4_load_s3m(const std::string& path, PT4Tracker& tr, std::string& err) {
     assignSlots(usage, extra, slotOf);
 
     tr.newSong(cx.numCh);
+    tr.beginModern((uint8_t)cx.gvol, 0, 0);
     tr.setSongName(nameBuf);
     tr.setSpeed(cx.initSpeed);
     tr.setTempo(cx.initTempo);
@@ -560,7 +570,7 @@ bool pt4_load_s3m(const std::string& path, PT4Tracker& tr, std::string& err) {
     for (const auto& kv : slotOf) {
         int slot = kv.second, ins = kv.first.first;
         if (slot < 1 || slot >= PT4_MAX_SAMPLES || ins > insNum) continue;
-        cx.slotShift[(size_t)slot] = fitSample(smps[(size_t)ins], tr.sampleAt(slot), (double)cx.gvol / 64.0);
+        cx.slotShift[(size_t)slot] = fitSample(smps[(size_t)ins], tr.sampleAt(slot), 1.0);
     }
     cx.resolve = [&](int ins, int note, int& slot, int& note2) -> bool {
         auto it = slotOf.find({ ins, 1 });
@@ -671,7 +681,7 @@ bool pt4_load_it(const std::string& path, PT4Tracker& tr, std::string& err) {
     ImportCtx cx;
     cx.it = true; cx.numSrcCh = 64;
     cx.initSpeed = std::clamp(speed ? speed : 6, 1, 31); cx.initTempo = std::clamp(tempo >= 32 ? tempo : 125, 32, 255);
-    cx.gvol = std::clamp((gv ? gv : 128) / 2, 0, 64);
+    cx.gvol = std::clamp(gv ? gv : 128, 0, 128);
     cx.chPan.assign(64, -1);
     // channel pan table at offset 0x40: 0..64 (32 = center), 100 = surround, +128 = channel disabled
     for (int c = 0; c < 64; ++c) { int p = d[64 + c]; cx.chPan[(size_t)c] = (p <= 64) ? std::min(255, p * 4) : -1; }
@@ -762,14 +772,31 @@ bool pt4_load_it(const std::string& path, PT4Tracker& tr, std::string& err) {
     }
 
     // instruments: keyboard tables note -> (note, sample)
-    struct ItInst { bool ok = false; uint8_t kb[240] = {}; };
+    struct ItInst { bool ok = false; bool hasEnv = false; uint8_t kb[240] = {}; PT4Env env; };
     std::vector<ItInst> insts((size_t)insNum + 1);
     if (useInst) {
         for (int i = 1; i <= insNum; ++i) {
             uint32_t off = insPtr[(size_t)i - 1];
             if (off == 0 || off + 0x40 + 240 > d.size() || std::memcmp(d.data() + off, "IMPI", 4) != 0) continue;
-            std::memcpy(insts[(size_t)i].kb, d.data() + off + 0x40, 240);
-            insts[(size_t)i].ok = true;
+            ItInst& ii = insts[(size_t)i];
+            std::memcpy(ii.kb, d.data() + off + 0x40, 240);
+            ii.ok = true;
+            if (off + 0x130 + 81 <= d.size()) {
+                const uint8_t* b = d.data() + off + 0x130;
+                int np = b[1];
+                if (np > 25) np = 25;
+                if ((b[0] & 1) && np >= 1) {
+                    ii.hasEnv = true;
+                    ii.env.flags = (uint8_t)(1 | ((b[0] & 4) ? 2 : 0) | ((b[0] & 2) ? 4 : 0) | ((b[0] & 8) ? 8 : 0) | 16);
+                    ii.env.npts = (uint8_t)np;
+                    ii.env.lpb = b[2]; ii.env.lpe = b[3]; ii.env.sus = b[4]; ii.env.sle = b[5];
+                    ii.env.fade = (uint16_t)le16(d.data() + off + 0x14);
+                    for (int k = 0; k < np; ++k) {
+                        ii.env.value[k] = std::min<uint8_t>(64, b[6 + k * 3]);
+                        ii.env.tick[k] = (uint16_t)(b[7 + k * 3] | (b[8 + k * 3] << 8));
+                    }
+                }
+            }
         }
     }
     auto itResolve = [&](int ins, int note, int& smp, int& note2) -> bool {
@@ -813,6 +840,7 @@ bool pt4_load_it(const std::string& path, PT4Tracker& tr, std::string& err) {
     assignSlots(usage2, extra, slotOf);
 
     tr.newSong(cx.numCh);
+    tr.beginModern((uint8_t)cx.gvol, (uint8_t)(cmwt >= 0x200 ? 1 : 0), 1);
     tr.setSongName(nameBuf);
     tr.setSpeed(cx.initSpeed);
     tr.setTempo(cx.initTempo);
@@ -823,8 +851,16 @@ bool pt4_load_it(const std::string& path, PT4Tracker& tr, std::string& err) {
         int slot = kv.second;
         int smp = useInst ? kv.first.second : kv.first.first;
         if (slot < 1 || slot >= PT4_MAX_SAMPLES || smp < 1 || smp > smpNum) continue;
-        cx.slotShift[(size_t)slot] = fitSample(smps[(size_t)smp], tr.sampleAt(slot), (double)cx.gvol / 64.0);
+        cx.slotShift[(size_t)slot] = fitSample(smps[(size_t)smp], tr.sampleAt(slot), 1.0);
         cx.slotPan[(size_t)slot] = smps[(size_t)smp].pan;
+        if (useInst) {
+            int ins = kv.first.first;
+            if (ins >= 1 && ins <= insNum && insts[(size_t)ins].hasEnv) {
+                PT4Env ev = insts[(size_t)ins].env;
+                ev.slot = (uint8_t)slot;
+                tr.addEnvelope(ev);
+            }
+        }
     }
     cx.resolve = [&](int ins, int note, int& slot, int& note2) -> bool {
         int smp = 0;

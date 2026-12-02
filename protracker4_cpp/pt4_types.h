@@ -31,13 +31,16 @@ struct PT4Cell {
     uint8_t sample;  // 0..63
     uint8_t effect;  // 0x00..0x0F
     uint8_t param;   // 0x00..0xFF
+    uint8_t vol;     // 0xFF = no volume column; 0..64 = set volume on this row (XM / S3M / IT)
+    uint8_t mcmd;    // 0 none, 1 tremor, 2 set global volume, 3 global volume slide, 4 key-off
+    uint8_t mprm;    // parameter of mcmd (tremor xy, global volume, slide xy)
 
-    PT4Cell() : note(0), sample(0), effect(0), param(0) {}
+    PT4Cell() : note(0), sample(0), effect(0), param(0), vol(0xFF), mcmd(0), mprm(0) {}
     PT4Cell(uint8_t n, uint8_t s, uint8_t e, uint8_t p)
-        : note(n), sample(s), effect(e), param(p) {}
+        : note(n), sample(s), effect(e), param(p), vol(0xFF), mcmd(0), mprm(0) {}
 
     bool isEmpty() const {
-        return note == 0 && sample == 0 && effect == 0 && param == 0;
+        return note == 0 && sample == 0 && effect == 0 && param == 0 && vol == 0xFF && mcmd == 0;
     }
 
     void clear() {
@@ -45,7 +48,21 @@ struct PT4Cell {
         sample = 0;
         effect = 0;
         param = 0;
+        vol = 0xFF;
+        mcmd = 0;
+        mprm = 0;
     }
+};
+
+// Volume envelope of one XM / IT instrument, attached to a sample slot.
+// flags: 1 = on, 2 = sustain, 4 = loop, 8 = carry, 16 = IT fade (1024) instead of FT2 fade (65536).
+struct PT4Env {
+    uint8_t slot = 0;
+    uint8_t flags = 0;
+    uint8_t npts = 0, sus = 0, lpb = 0, lpe = 0, sle = 0;
+    uint16_t fade = 0;
+    uint16_t tick[25] = {};
+    uint8_t value[25] = {};
 };
 
 // One pattern: 64 rows x N channels

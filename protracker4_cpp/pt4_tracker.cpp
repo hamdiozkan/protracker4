@@ -110,6 +110,7 @@ void PT4Tracker::newSong(int channels) {
 
     m_patterns.clear();
     m_patterns.push_back(PT4Pattern(m_numChannels));
+    clearModern();
 
     for (int i = 0; i < PT4_MAX_SAMPLES; ++i) {
         m_samples[i] = PT4Sample();
@@ -177,6 +178,7 @@ bool PT4Tracker::loadModuleFromMemory(const void* data, size_t size) {
         m_orders[i] = raw[952 + i];
     }
 
+    clearModern();
     for (int i = 0; i < PT4_MAX_SAMPLES; ++i) m_samples[i] = PT4Sample();
 
     // Read sample headers (up to 31)
@@ -416,10 +418,81 @@ void PT4Tracker::serializeModule(std::vector<uint8_t>& out, bool patternOnly, in
         }
     }
 
-    // 9. Extended note footer (host extension of libpt4)
+    // 9. Extended note footer (host extension of libpt4). PT4V, if any, is written after it
+    // so the loader can peel PT4V off the end and still see PTXN.
     if (xnote) {
         out.push_back('P'); out.push_back('T'); out.push_back('X'); out.push_back('N');
         put8(0); put8(0); put8(0); put8(1);
+    }
+
+    if (playback) {
+        bool anyVol = false;
+        for (int p = 0; p < numPats && !anyVol; ++p) {
+            if (p >= (int)m_patterns.size()) break;
+            for (int r = 0; r < PT4_PATTERN_ROWS && !anyVol; ++r)
+                for (int c = 0; c < n; ++c)
+                    if (m_patterns[p].cells[r][c].vol <= 64) anyVol = true;
+        }
+        if (anyVol) {
+            auto put32 = [&](uint32_t v) {
+                put8((uint8_t)(v >> 24)); put8((uint8_t)(v >> 16));
+                put8((uint8_t)(v >> 8)); put8((uint8_t)v);
+            };
+            for (int p = 0; p < numPats; ++p)
+                for (int r = 0; r < PT4_PATTERN_ROWS; ++r)
+                    for (int c = 0; c < n; ++c) {
+                        uint8_t v = 0xFF;
+                        if (p < (int)m_patterns.size()) v = m_patterns[p].cells[r][c].vol;
+                        put8(v <= 64 ? v : 0xFF);
+                    }
+            put32((uint32_t)numPats * 64u * (uint32_t)n);
+            put32((uint32_t)n);
+            put32((uint32_t)numPats);
+            out.push_back('P'); out.push_back('T'); out.push_back('4'); out.push_back('V');
+        }
+
+        // PT4E sits past PT4V. Envelopes, tremor, global volume. MOD songs leave m_modern off.
+        bool anyCmd = false;
+        for (int p = 0; p < numPats && !anyCmd; ++p) {
+            if (p >= (int)m_patterns.size()) break;
+            for (int r = 0; r < PT4_PATTERN_ROWS && !anyCmd; ++r)
+                for (int c = 0; c < n; ++c)
+                    if (m_patterns[p].cells[r][c].mcmd) anyCmd = true;
+        }
+        if (m_modern || anyCmd || !m_envs.empty()) {
+            auto put16 = [&](uint16_t v) { put8((uint8_t)v); put8((uint8_t)(v >> 8)); };
+            auto put32 = [&](uint32_t v) {
+                put8((uint8_t)(v >> 24)); put8((uint8_t)(v >> 16));
+                put8((uint8_t)(v >> 8)); put8((uint8_t)v);
+            };
+            size_t mark = out.size();
+            put8(m_gvol);
+            put8(m_tremorStyle);
+            put8(m_slideStyle);
+            uint8_t nenv = (uint8_t)std::min<size_t>(m_envs.size(), 63);
+            put8(nenv);
+            for (uint8_t i = 0; i < nenv; ++i) {
+                const PT4Env& e = m_envs[i];
+                uint8_t np = std::min<uint8_t>(e.npts, 25);
+                put8(e.slot); put8(e.flags); put8(np); put8(e.sus); put8(e.sle); put8(e.lpb); put8(e.lpe);
+                put16(e.fade);
+                for (uint8_t k = 0; k < np; ++k) { put16(e.tick[k]); put8(e.value[k]); }
+            }
+            put8(1);
+            put16((uint16_t)numPats);
+            put8((uint8_t)n);
+            for (int p = 0; p < numPats; ++p)
+                for (int r = 0; r < PT4_PATTERN_ROWS; ++r)
+                    for (int c = 0; c < n; ++c)
+                        put8(p < (int)m_patterns.size() ? m_patterns[p].cells[r][c].mcmd : 0);
+            for (int p = 0; p < numPats; ++p)
+                for (int r = 0; r < PT4_PATTERN_ROWS; ++r)
+                    for (int c = 0; c < n; ++c)
+                        put8(p < (int)m_patterns.size() ? m_patterns[p].cells[r][c].mprm : 0);
+            put32((uint32_t)(out.size() - mark));
+            put32(1);
+            out.push_back('P'); out.push_back('T'); out.push_back('4'); out.push_back('E');
+        }
     }
 }
 
@@ -465,6 +538,7 @@ void PT4Tracker::setNumChannels(int channels) {
     if (m_curChannel >= m_numChannels) {
         m_curChannel = m_numChannels - 1;
     }
+    setDigit(m_curDigit);
 }
 
 void PT4Tracker::cycleNumChannels() {
@@ -511,7 +585,7 @@ void PT4Tracker::setChannel(int chan) {
 }
 
 void PT4Tracker::setDigit(int digit) {
-    m_curDigit = std::max(0, std::min(5, digit));
+    m_curDigit = std::max(0, std::min(7, digit));
 }
 
 void PT4Tracker::prevOrder() {
@@ -596,31 +670,26 @@ void PT4Tracker::inputHexDigit(uint8_t val) {
     if (!m_editMode) return;
     int pat = getCurrentPattern();
     PT4Cell& cell = getCell(pat, m_curRow, m_curChannel);
+    auto volNib = [&](bool high) {
+        int cur = (cell.vol == 0xFF) ? 0 : cell.vol;
+        int v = high ? (((val & 0x0F) << 4) | (cur & 0x0F)) : ((cur & 0xF0) | (val & 0x0F));
+        if (v > 64) v = 64;
+        cell.vol = (uint8_t)v;
+    };
 
     switch (m_curDigit) {
-        case 1: // Sample high
-            cell.sample = (val << 4) | (cell.sample & 0x0F);
-            m_curDigit = 2;
-            break;
-        case 2: // Sample low
-            cell.sample = (cell.sample & 0xF0) | (val & 0x0F);
-            m_curDigit = 3;
-            break;
-        case 3: // Effect command
-            cell.effect = val & 0x0F;
-            m_curDigit = 4;
-            break;
-        case 4: // Effect param high
-            cell.param = (val << 4) | (cell.param & 0x0F);
-            m_curDigit = 5;
-            break;
-        case 5: // Effect param low
+        case 1: cell.sample = (val << 4) | (cell.sample & 0x0F); m_curDigit = 2; break;
+        case 2: cell.sample = (cell.sample & 0xF0) | (val & 0x0F); m_curDigit = 3; break;
+        case 3: volNib(true); m_curDigit = 4; break;
+        case 4: volNib(false); m_curDigit = 5; break;
+        case 5: cell.effect = val & 0x0F; m_curDigit = 6; break;
+        case 6: cell.param = (val << 4) | (cell.param & 0x0F); m_curDigit = 7; break;
+        case 7:
             cell.param = (cell.param & 0xF0) | (val & 0x0F);
             if (m_curRow < PT4_PATTERN_ROWS - 1) ++m_curRow;
             m_curDigit = 0;
             break;
-        default:
-            break;
+        default: break;
     }
 }
 
@@ -903,6 +972,28 @@ void PT4Tracker::selectSample(int smp) {
 
 void PT4Tracker::setOctave(int oct) {
     m_octave = std::max(PT4_NOTE_OCT_MIN, std::min(PT4_NOTE_OCT_MAX, oct));
+}
+
+void PT4Tracker::clearModern() {
+    m_modern = false;
+    m_gvol = 64;
+    m_tremorStyle = 0;
+    m_slideStyle = 0;
+    m_envs.clear();
+}
+
+void PT4Tracker::beginModern(uint8_t gvol, uint8_t tremorStyle, uint8_t slideStyle) {
+    m_modern = true;
+    m_gvol = gvol;
+    m_tremorStyle = tremorStyle;
+    m_slideStyle = slideStyle;
+    m_envs.clear();
+}
+
+void PT4Tracker::addEnvelope(const PT4Env& env) {
+    if (env.slot < 1 || env.slot >= PT4_MAX_SAMPLES || env.npts < 1) return;
+    for (auto& e : m_envs) if (e.slot == env.slot) { e = env; return; }
+    m_envs.push_back(env);
 }
 
 void PT4Tracker::setSongName(const std::string& name) {

@@ -30,6 +30,74 @@ static size_t rd_read(rd_t *r, uint8_t *dst, size_t n, int pad)
 }
 
 static uint32_t be32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+static uint16_t u16le(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+
+/* PT4E is the outermost footer: envelopes, tremor, global volume. Returns -1 if allocation fails. */
+static int peel_pt4e(rd_t *r, pt4_song *s)
+{
+    const uint8_t *p, *end;
+    uint32_t nbytes, kind, cells;
+    uint8_t nenv, i, nch, has;
+    uint16_t npat;
+    if (r->len < 16 || memcmp(r->d + r->len - 4, "PT4E", 4) != 0) return 0;
+    nbytes = be32(r->d + r->len - 12);
+    kind = be32(r->d + r->len - 8);
+    if (kind != 1 || nbytes < 5 || r->len < 12u + nbytes) return 0;
+    p = r->d + r->len - 12 - nbytes;
+    end = p + nbytes;
+    nenv = p[3];
+    if (s) {
+        s->modern = 1;
+        s->gvol0 = p[0];
+        s->tremor_style = p[1];
+        s->slide_style = p[2];
+    }
+    p += 4;
+    for (i = 0; i < nenv; i++) {
+        uint8_t slot, flags, np, sus, k;
+        if (p + 9 > end) break;
+        slot = p[0]; flags = p[1]; np = p[2]; sus = p[3];
+        p += 4;
+        if (s && slot >= 1 && slot <= PT4_MAXSMP) {
+            pt4_modenv *e = &s->env[slot];
+            memset(e, 0, sizeof(*e));
+            e->flags = flags; e->npts = np; e->sus = sus;
+            e->sle = p[0]; e->lpb = p[1]; e->lpe = p[2];
+            e->fade = u16le(p + 3);
+        }
+        p += 5;
+        if (np > 25) np = 25;
+        if (p + (size_t)np * 3 > end) break;
+        if (s && slot >= 1 && slot <= PT4_MAXSMP) {
+            pt4_modenv *e = &s->env[slot];
+            e->npts = np;
+            for (k = 0; k < np; k++) { e->tick[k] = u16le(p); p += 2; e->value[k] = *p++; }
+        } else {
+            p += (size_t)np * 3;
+        }
+    }
+    has = (p < end) ? *p : 0;
+    if (has && p + 1 + 3 <= end) {
+        p++;
+        npat = u16le(p); p += 2;
+        nch = *p++;
+        cells = (uint32_t)npat * 64u * nch;
+        if (nch >= 1 && nch <= 32 && npat >= 1 && npat <= 100 && p + cells * 2 <= end) {
+            if (s && cells) {
+                s->mcmd = (uint8_t *)pt4__alloc(s, cells);
+                s->mprm = (uint8_t *)pt4__alloc(s, cells);
+                if (!s->mcmd || !s->mprm) return -1;
+                memcpy(s->mcmd, p, cells);
+                memcpy(s->mprm, p + cells, cells);
+                s->mplane_n = cells;
+                s->m_npat = (int)npat;
+                s->m_nch = (int)nch;
+            }
+        }
+    }
+    r->len -= 12u + nbytes;
+    return 0;
+}
 static uint16_t be16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
 static int id_is(const uint8_t *id, const char *s) { return memcmp(id, s, 4) == 0; }
 
@@ -205,6 +273,26 @@ static int parse(const uint8_t *d0, size_t len0, pt4_song *s, int *ext, int patc
     memset(&r, 0, sizeof(r));
     r.d = d0;
     r.len = len0;
+    if (peel_pt4e(&r, s) < 0) return -1;
+    /* host extension at the very end, past the PTXN footer: [bytes][be32 nbytes][be32 nch][be32 npat]"PT4V" */
+    if (r.len >= 16 && memcmp(r.d + r.len - 4, "PT4V", 4) == 0) {
+        uint32_t nbytes = be32(r.d + r.len - 16);
+        uint32_t nchv = be32(r.d + r.len - 12);
+        uint32_t npatv = be32(r.d + r.len - 8);
+        if (nchv >= 1 && nchv <= 32 && npatv >= 1 && npatv <= 100
+            && nbytes == npatv * 64u * nchv && r.len >= 16u + nbytes) {
+            if (s) {
+                uint8_t *vp = (uint8_t *)pt4__alloc(s, nbytes);
+                if (!vp) return -1;
+                memcpy(vp, r.d + r.len - 16 - nbytes, nbytes);
+                s->volplane = vp;
+                s->volplane_n = nbytes;
+                s->vol_npat = (int)npatv;
+                s->vol_nch = (int)nchv;
+            }
+            r.len -= 16u + nbytes;
+        }
+    }
     if (has_xfooter(d0, r.len)) {
         x |= PT4_X_XNOTE;
         r.len -= 8;

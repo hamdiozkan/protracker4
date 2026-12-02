@@ -817,11 +817,11 @@ static void emit_event(pt4_song *s, int type, int n)
     s->ev_fn(s->ev_user, &ev);
 }
 
-static void play_voice_impl(pt4_song *s, int n, const uint8_t *cell);
+static void play_voice_impl(pt4_song *s, int n, const uint8_t *cell, int volcol);
 
-static void play_voice(pt4_song *s, int n, const uint8_t *cell)
+static void play_voice(pt4_song *s, int n, const uint8_t *cell, int volcol)
 {
-    play_voice_impl(s, n, cell);
+    play_voice_impl(s, n, cell, volcol);
     if (s->ev_fn && !s->dry) {
         pt4_chan *c = &s->st.ch[n];
         int cmd = c->cmd & 15;
@@ -829,7 +829,7 @@ static void play_voice(pt4_song *s, int n, const uint8_t *cell)
     }
 }
 
-static void play_voice_impl(pt4_song *s, int n, const uint8_t *cell)   /* pt_RpPlayVoice */
+static void play_voice_impl(pt4_song *s, int n, const uint8_t *cell, int volcol)   /* pt_RpPlayVoice */
 {
     pt4_chan *c = &s->st.ch[n];
     int smp;
@@ -839,6 +839,12 @@ static void play_voice_impl(pt4_song *s, int n, const uint8_t *cell)   /* pt_RpP
     c->cmdlo = cell[3];
     smp = (cell[0] & 0xf0) | (cell[2] >> 4);
     if (smp) smx_note(s, n, smp);
+    /* XM / S3M / IT volume column. Applied after the sample's own volume and before the effect,
+       so a real Cxx / note cut in the effect column still wins. */
+    if (volcol >= 0 && volcol <= 64) c->volume = (uint8_t)volcol;
+    /* A new note retriggers the envelope. Tone portamento keeps the envelope running. */
+    if (s->modern && (c->note & 0x0fff) && (c->cmd & 15) != 3 && (c->cmd & 15) != 5)
+        s->st.fresh[n] = 1;
     /* pt_RpSetRegs */
     if (!(c->note & 0x0fff)) {
         check_more_efx(s, n);
@@ -918,8 +924,145 @@ static void get_new_note(pt4_song *s)
     st->cur_row = (int)row;
     if (pat < s->npat && row < 64) rowp = s->pat + ((size_t)pat * 64 + row) * (size_t)s->lay * 4;
     for (n = 0; n < k; n++) {
-        play_voice(s, n, rowp && n < s->lay ? rowp + n * 4 : zero);
+        int vol = -1;
+        if (s->volplane && pat < s->vol_npat && n < s->vol_nch) {
+            size_t ix = ((size_t)pat * 64u + row) * (size_t)s->vol_nch + (size_t)n;
+            if (ix < s->volplane_n && s->volplane[ix] <= 64) vol = (int)s->volplane[ix];
+        }
+        play_voice(s, n, rowp && n < s->lay ? rowp + n * 4 : zero, vol);
         set_volume(s, n);
+    }
+}
+
+static int env_wrap(int p, int ls, int le)
+{
+    if (le > ls && p >= le) return ls + (p - ls) % (le - ls + 1);
+    return p;
+}
+
+static int env_value(const pt4_modenv *e, int p)
+{
+    int i;
+    if (e->npts < 1) return 64;
+    if (p <= e->tick[0]) return e->value[0];
+    for (i = 1; i < e->npts; i++) {
+        if (p <= e->tick[i]) {
+            int t0 = e->tick[i - 1], t1 = e->tick[i];
+            int v0 = e->value[i - 1], v1 = e->value[i];
+            if (t1 <= t0) return v1;
+            return v0 + (v1 - v0) * (p - t0) / (t1 - t0);
+        }
+    }
+    return e->value[e->npts - 1];
+}
+
+/* Envelopes, tremor and global volume. Runs after the ProTracker tick, before the mixer. */
+static void modern_tick(pt4_song *s)
+{
+    pt4_state *st = &s->st;
+    int n, k, tick0, pat, row;
+    if (!s->modern) return;
+    k = nchan(s);
+    tick0 = (st->counter == 0);
+    pat = s->positions[st->cur_order & 0x7f];
+    row = st->cur_row;
+    for (n = 0; n < k; n++) {
+        pt4_chan *c = &st->ch[n];
+        const pt4_modenv *e;
+        int slot, ev, hold;
+        uint8_t cmd = 0, prm = 0;
+        if (s->mcmd && pat >= 0 && pat < s->m_npat && n < s->m_nch && row >= 0 && row < 64) {
+            size_t ix = ((size_t)pat * 64u + (size_t)row) * (size_t)s->m_nch + (size_t)n;
+            if (ix < s->mplane_n) { cmd = s->mcmd[ix]; prm = s->mprm[ix]; }
+        }
+        if (st->fresh[n]) {
+            int carry = 0;
+            st->fresh[n] = 0;
+            slot = c->samplenum;
+            e = (slot >= 1 && slot <= PT4_MAXSMP) ? &s->env[slot] : NULL;
+            if (e && (e->flags & 8)) carry = 1;
+            st->keyoff[n] = 0;
+            if (!carry) st->env_pos[n] = 0;
+            st->env_slot[n] = (uint8_t)slot;
+            st->fade[n] = (e && (e->flags & 16)) ? 1024u : 65536u;
+        } else if (tick0 && cmd == 4) {
+            st->keyoff[n] = 1;
+        }
+        if (tick0 && cmd == 2) {
+            int mx = (s->slide_style == 1) ? 128 : 64;
+            st->gvol = (uint8_t)(prm > mx ? mx : prm);
+        }
+        if (cmd == 3) {
+            uint8_t p = prm ? prm : st->gvol_mem;
+            int up, dn, du = 0, fine = 0, g;
+            if (prm) st->gvol_mem = prm;
+            up = p >> 4; dn = p & 15;
+            if (s->slide_style == 1) {
+                if (up == 15) { fine = 1; du = -dn; }
+                else if (dn == 15 && up) { fine = 1; du = up; }
+                else if (!tick0) du = (up && dn) ? -dn : (up ? up : -dn);
+            } else {
+                if (dn == 15 && up && up != 15) { fine = 1; du = up; }
+                else if (up == 15) { fine = 1; du = -dn; }
+                else if (!tick0) du = up ? up : -dn;
+            }
+            if (du && (!fine || tick0)) {
+                g = (int)st->gvol + du;
+                if (g < 0) g = 0;
+                if (g > ((s->slide_style == 1) ? 128 : 64)) g = (s->slide_style == 1) ? 128 : 64;
+                st->gvol = (uint8_t)g;
+            }
+        }
+        if (tick0 && cmd == 1) {
+            uint8_t p = prm ? prm : st->tr_mem[n];
+            int add;
+            if (prm) st->tr_mem[n] = prm;
+            if (p) {
+                add = (s->tremor_style == 1) ? 0 : 1;
+                st->tr_on[n] = (uint8_t)((p >> 4) + add);
+                st->tr_off[n] = (uint8_t)((p & 15) + add);
+                if (!st->tr_on[n]) st->tr_on[n] = 1;
+                if (!st->tr_off[n]) st->tr_off[n] = 1;
+                st->tr_cnt[n] = 0;
+                st->tr_phase[n] = 0;
+            }
+        }
+        slot = st->env_slot[n];
+        e = (slot >= 1 && slot <= PT4_MAXSMP) ? &s->env[slot] : NULL;
+        if (st->keyoff[n] && (!e || !(e->flags & 1))) c->volume = 0;
+        ev = 64;
+        if (e && (e->flags & 1)) {
+            int p = st->env_pos[n];
+            int it = (e->flags & 16) != 0;
+            hold = 0;
+            if (it && (e->flags & 2) && !st->keyoff[n] && e->sus < e->npts && e->sle < e->npts)
+                p = env_wrap(p, e->tick[e->sus], e->tick[e->sle]);
+            else if (!it && (e->flags & 2) && !st->keyoff[n] && e->sus < e->npts && p >= e->tick[e->sus]) {
+                p = e->tick[e->sus];
+                hold = 1;
+            } else if ((e->flags & 4) && e->lpb < e->npts && e->lpe < e->npts)
+                p = env_wrap(p, e->tick[e->lpb], e->tick[e->lpe]);
+            ev = env_value(e, p);
+            if (st->keyoff[n] && e->fade) {
+                uint32_t step = (e->flags & 16) ? e->fade : (uint32_t)e->fade * 2u;
+                st->fade[n] = (st->fade[n] > step) ? st->fade[n] - step : 0;
+            }
+            if (e->flags & 16) ev = (int)((ev * st->fade[n]) / 1024);
+            else ev = (int)(((uint32_t)ev * st->fade[n]) / 65536u);
+            st->env_pos[n] = (uint16_t)(hold ? p : p + 1);
+        }
+        if (st->tr_on[n]) {
+            if (st->tr_phase[n] == 0) {
+                if (st->tr_cnt[n] >= st->tr_on[n]) { st->tr_phase[n] = 1; st->tr_cnt[n] = 0; }
+            } else if (st->tr_cnt[n] >= st->tr_off[n]) {
+                st->tr_phase[n] = 0; st->tr_cnt[n] = 0;
+            }
+            st->tr_cnt[n]++;
+            if (st->tr_phase[n]) ev = 0;
+        }
+        if (ev < 0) ev = 0;
+        if (ev > 64) ev = 64;
+        st->env_cur[n] = (uint8_t)ev;
     }
 }
 
@@ -940,6 +1083,7 @@ void pt4__tick(pt4_song *s)
     } else {
         no_new_all(s);
     }
+    modern_tick(s);
     if (s->ev_fn && !s->dry) {
         for (n = 0; n < k; n++) emit_event(s, PT4_EV_TICK, n);
     }
@@ -964,6 +1108,9 @@ void pt4__reset(pt4_song *s)
         st->ch[n].ck_loop = -1;
         st->pan[n] = ((n & 3) == 0 || (n & 3) == 3) ? 0 : 255;
         st->pan_set[n] = 0;
+        st->env_cur[n] = 64;
+        st->fade[n] = 65536u;
     }
+    st->gvol = s->modern ? s->gvol0 : 64;
     if (s->pristine && s->arena) memcpy(s->arena, s->pristine, s->arena_size);
 }

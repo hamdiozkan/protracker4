@@ -166,6 +166,12 @@ void pt4__update_voices(pt4_song *s)
                 else vol = (uint16_t)((vol * (15 - y)) / 15);
             }
         }
+        if (s->modern) {
+            int gmax = (s->slide_style == 1) ? 128 : 64;
+            vol = (uint16_t)((vol * s->st.env_cur[n]) / 64);
+            vol = (uint16_t)((vol * s->st.gvol) / gmax);
+            if (vol > 64) vol = 64;
+        }
         v->vol = vol;
         /* period */
         per = a->per;
