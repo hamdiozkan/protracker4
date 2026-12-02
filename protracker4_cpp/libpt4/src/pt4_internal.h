@@ -122,7 +122,24 @@ typedef struct {
     uint8_t  pan[PT4_MAXCH], pan_set[PT4_MAXCH];       /* per-channel stereo panning (0=L..255=R) for 8xx/E8x */
     int16_t  scope[PT4_MAXCH][512];                    /* per-channel sample-accurate scope ring buffer */
     uint16_t scope_pos;
+    /* modern (XM / S3M / IT) runtime. Ignored unless song->modern. */
+    uint8_t  gvol, gvol_mem;
+    uint8_t  fresh[PT4_MAXCH];
+    uint8_t  keyoff[PT4_MAXCH];
+    uint8_t  env_slot[PT4_MAXCH];
+    uint8_t  env_cur[PT4_MAXCH];
+    uint16_t env_pos[PT4_MAXCH];
+    uint32_t fade[PT4_MAXCH];
+    uint8_t  tr_on[PT4_MAXCH], tr_off[PT4_MAXCH], tr_cnt[PT4_MAXCH], tr_phase[PT4_MAXCH], tr_mem[PT4_MAXCH];
 } pt4_state;
+
+/* one XM / IT volume envelope, indexed by sample slot */
+typedef struct {
+    uint8_t flags, npts, sus, sle, lpb, lpe;
+    uint16_t fade;
+    uint16_t tick[25];
+    uint8_t value[25];
+} pt4_modenv;
 
 struct pt4_song {
     pt4_alloc al;
@@ -140,6 +157,15 @@ struct pt4_song {
     int      nsmp;           /* 31 + PT4X count */
     int      ext;
     int      xnote;          /* extended note range module (PTXN footer) */
+    uint8_t *volplane;       /* host extension PT4V: one byte per cell, 0xFF = none, 0..64 = volume column */
+    uint32_t volplane_n;
+    int      vol_npat, vol_nch;
+    int      modern;         /* PT4E: envelopes, tremor, global volume. MOD leaves this off. */
+    uint8_t  gvol0, tremor_style, slide_style;
+    pt4_modenv env[PT4_MAXSMP + 1];
+    uint8_t *mcmd, *mprm;
+    uint32_t mplane_n;
+    int      m_npat, m_nch;
     uint8_t *arena;
     uint32_t arena_size;
     uint8_t *pristine;       /* copy for EFx (funk) when used, else NULL */

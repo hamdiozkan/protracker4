@@ -880,6 +880,70 @@ void PT4UI::renderPosEditBox() {
     }
 }
 
+// Note, instrument, volume and effect stay at a readable size (16px, or 8px).
+// When the track is too narrow for that, the focused track scrolls with the cursor.
+struct PatCellLayout {
+    int charW;
+    bool wideFont;
+    bool spaced;
+    int nchars;
+    int textW;
+    int visChars;
+};
+
+static PatCellLayout patCellLayout(int cw) {
+    int inner = std::max(8, cw - 4);
+    PatCellLayout lay{};
+    if (inner >= 13 * 16) {
+        lay.charW = 16; lay.wideFont = true; lay.spaced = true; lay.nchars = 13;
+    } else if (inner >= 13 * 8) {
+        lay.charW = 8; lay.wideFont = false; lay.spaced = true; lay.nchars = 13;
+    } else {
+        lay.charW = 8; lay.wideFont = false; lay.spaced = false; lay.nchars = 10;
+    }
+    lay.textW = lay.nchars * lay.charW;
+    lay.visChars = inner / lay.charW;
+    if (lay.visChars < 1) lay.visChars = 1;
+    if (lay.visChars > lay.nchars) lay.visChars = lay.nchars;
+    return lay;
+}
+
+static void patFieldAt(bool spaced, int digit, int& anchor, int& width) {
+    static const int spacedAt[8] = { 0, 4, 5, 7, 8, 10, 11, 12 };
+    static const int packedAt[8] = { 0, 3, 4, 5, 6, 7, 8, 9 };
+    digit = std::clamp(digit, 0, 7);
+    anchor = spaced ? spacedAt[digit] : packedAt[digit];
+    width = (digit == 0) ? 3 : 1;
+}
+
+static int patScroll(const PatCellLayout& lay, int digit) {
+    if (lay.visChars >= lay.nchars) return 0;
+    int anchor = 0, fieldW = 1;
+    patFieldAt(lay.spaced, digit, anchor, fieldW);
+    int scroll = 0;
+    if (anchor + fieldW > lay.visChars) scroll = anchor + fieldW - lay.visChars;
+    int maxScroll = lay.nchars - lay.visChars;
+    if (scroll > maxScroll) scroll = maxScroll;
+    if (scroll < 0) scroll = 0;
+    return scroll;
+}
+
+static int patDigitFromIndex(bool spaced, int idx) {
+    if (idx < 0) return 0;
+    if (spaced) {
+        if (idx >= 12) return 7;
+        if (idx >= 11) return 6;
+        if (idx >= 10) return 5;
+        if (idx >= 8) return 4;
+        if (idx >= 7) return 3;
+        if (idx >= 5) return 2;
+        if (idx >= 4) return 1;
+        return 0;
+    }
+    if (idx < 3) return 0;
+    return std::min(7, idx - 2);
+}
+
 void PT4UI::renderPatternEditor() {
     // Exact Amiga RTG Wide Pattern Editor coordinates (y = 138..359, height = 222):
     // 1. Song Progress Bar / Horizontal Slider at y = 138..139 (2px high across 0..1279)
@@ -906,17 +970,18 @@ void PT4UI::renderPatternEditor() {
     // "POS" label
     m_gfx.drawTextBold(10, hdrY + 2, "POS");
 
-    bool wideMode = (numChans <= 8);
     int posColW = 42;
     int scrollBarW = 16;
     int availW = PT4_SCREEN_WIDTH - posColW - scrollBarW;
     int chanW = availW / numChans;
+    bool wideHeader = (chanW >= 96);
+    PatCellLayout cellLay = patCellLayout(chanW);
 
     for (int c = 0; c < numChans; ++c) {
         int cx = posColW + c * chanW;
         bool muted = m_audio.isChannelMuted(c);
         char hdr[16];
-        if (wideMode) {
+        if (wideHeader) {
             std::snprintf(hdr, sizeof(hdr), "TRK#%d%s", c + 1, muted ? "OFF" : "ON");
             int textW = (int)std::strlen(hdr) * 8;
             int tx = cx + std::max(2, (chanW - textW) / 2);
@@ -1044,61 +1109,31 @@ void PT4UI::renderPatternEditor() {
                     std::snprintf(efxPart, sizeof(efxPart), "%1X%02X", (unsigned)(cell.effect & 0xF), (unsigned)cell.param);
                 }
 
+                char volHi = (cell.vol <= 64) ? "0123456789ABCDEF"[cell.vol >> 4] : '.';
+                char volLo = (cell.vol <= 64) ? "0123456789ABCDEF"[cell.vol & 0xF] : '.';
                 char cellText[16];
-                std::snprintf(cellText, sizeof(cellText), "%s%c%c%s", notePart, smpHi, smpLo, efxPart);
+                if (cellLay.spaced)
+                    std::snprintf(cellText, sizeof(cellText), "%s %c%c %c%c %s", notePart, smpHi, smpLo, volHi, volLo, efxPart);
+                else
+                    std::snprintf(cellText, sizeof(cellText), "%s%c%c%c%c%s", notePart, smpHi, smpLo, volHi, volLo, efxPart);
 
-                if (wideMode) {
-                    // Wide mode (4..8 channels): 8 chars * 16px = 128px using 16x8 Wide Pattern Font
-                    int textX = cx + std::max(4, (chanW - 128) / 2);
-                    m_gfx.drawPatternTextWide(textX, py, cellText, rowColor, 0);
+                int cw = (c == numChans - 1) ? (PT4_SCREEN_WIDTH - scrollBarW - cx) : chanW;
+                bool fits = cellLay.visChars >= cellLay.nchars;
+                int scroll = (c == curChan) ? patScroll(cellLay, curDigit) : 0;
+                int textX = fits ? cx + std::max(2, (cw - cellLay.textW) / 2) : cx + 2;
+                char shown[16];
+                int shownN = fits ? cellLay.nchars : cellLay.visChars;
+                std::memcpy(shown, cellText + scroll, (size_t)shownN);
+                shown[shownN] = 0;
+                if (cellLay.wideFont)
+                    m_gfx.drawPatternTextWide(textX, py, shown, rowColor, 0);
+                else
+                    m_gfx.drawPatternTextNarrow(textX, py, shown, rowColor, 0);
 
-                    // Active cursor indicator on center row
-                    if (isCurrent && c == curChan) {
-                        int digitOffsetChars = 0;
-                        int cursorChars = 3;
-                        switch (curDigit) {
-                            case 0: digitOffsetChars = 0; cursorChars = 3; break;
-                            case 1: digitOffsetChars = 3; cursorChars = 1; break;
-                            case 2: digitOffsetChars = 4; cursorChars = 1; break;
-                            case 3: digitOffsetChars = 5; cursorChars = 1; break;
-                            case 4: digitOffsetChars = 6; cursorChars = 1; break;
-                            case 5: digitOffsetChars = 7; cursorChars = 1; break;
-                        }
-                        m_gfx.fillRect(textX + digitOffsetChars * 16, py + rowH - 1, cursorChars * 16, 2, PT4Colors::Red);
-                    }
-                } else {
-                    // Narrow mode (9..32 channels): 8 chars * 8px = 64px (or compressed for >18 ch) using 8x8 Narrow Pattern Font
-                    if (chanW >= 66) {
-                        int textX = cx + (chanW - 64) / 2;
-                        m_gfx.drawPatternTextNarrow(textX, py, cellText, rowColor, 0);
-                        // Dotted vertical field separators on non-center rows (note | sample | effect)
-                        if (!isCurrent && (slot & 1) == 0) {
-                            m_gfx.setPixel(textX + 24, py + 3, m_gfx.getPaletteColor(2));
-                            m_gfx.setPixel(textX + 40, py + 3, m_gfx.getPaletteColor(2));
-                        }
-                    } else {
-                        // Ultra-narrow 25..32 channel mode (matches pt41_a1200_rtg_workbench.png!)
-                        // Layout inside chanW (~47px): 3-char note (24px) | 2-char sample or 3-char effect (20px)
-                        int textX = cx + 2;
-                        m_gfx.drawPatternTextNarrow(textX, py, notePart, rowColor, 0);
-
-                        if (!isCurrent) {
-                            m_gfx.setPixel(textX + 24, py + 2, m_gfx.getPaletteColor(2));
-                            m_gfx.setPixel(textX + 24, py + 6, m_gfx.getPaletteColor(2));
-                        }
-
-                        char rightPart[8];
-                        if (cell.effect != 0 || cell.param != 0) {
-                            std::snprintf(rightPart, sizeof(rightPart), "%c%1X%02X", smpLo, (unsigned)(cell.effect & 0xF), (unsigned)cell.param);
-                        } else {
-                            std::snprintf(rightPart, sizeof(rightPart), "%c%c.", smpHi, smpLo);
-                        }
-                        m_gfx.drawPatternTextNarrow(textX + 25, py, rightPart, rowColor, 0);
-                    }
-
-                    if (isCurrent && c == curChan) {
-                        m_gfx.fillRect(cx + 2, py + rowH - 1, std::min(24, chanW - 4), 2, PT4Colors::Red);
-                    }
+                if (isCurrent && c == curChan) {
+                    int anchor = 0, fieldW = 1;
+                    patFieldAt(cellLay.spaced, curDigit, anchor, fieldW);
+                    m_gfx.fillRect(textX + (anchor - scroll) * cellLay.charW, py + rowH - 1, fieldW * cellLay.charW, 2, PT4Colors::Red);
                 }
             }
         }
@@ -1112,7 +1147,7 @@ void PT4UI::renderPatternEditor() {
         if (lvl > 0.01f) {
             int cx = posColW + c * chanW;
             int vuMaxH = 48; // 6 pattern rows = 48 native lines
-            int vuW = wideMode ? 20 : std::clamp(chanW / 4, 8, 14);
+            int vuW = (chanW >= 140) ? 20 : std::clamp(chanW / 4, 8, 14);
             int vuX = cx + (chanW - vuW) / 2;
             int vuY = (centerY - 1) - vuMaxH;
             m_gfx.drawInTrackVU(vuX, vuY, vuW, vuMaxH, lvl);
@@ -2909,7 +2944,11 @@ void PT4UI::renderHelpScreen() {
             "... : NO EFFECT COMMAND",
             "SPACE : TOGGLE EDIT MODE / STOP",
             "F1    : HELP SCREEN (THIS MENU)",
+#ifdef PT4_ANDROID
             "F2    : ABOUT PROTRACKER 4.1",
+#else
+            "F2    : ABOUT WINDOWS EDITION",
+#endif
             "F3    : SAMPLER / WAVEFORM EDITOR",
             "F4    : DISK OPERATIONS (LOAD/SAVE)",
             "F5/F6 : PLAY SONG / PLAY PATTERN"
@@ -2963,7 +3002,11 @@ void PT4UI::renderHelpScreen() {
             "SAVE/LOAD  : STORE PT4_CONFIG.CFG",
             "RESET ALL  : RESTORE DEFAULTS",
             "EXIT / DOT : QUIT CONFIRMATION",
+#ifdef PT4_ANDROID
             "PROTRACKER V4.1 - HAMDI OZKAN"
+#else
+            "PROTRACKER 4.1 WINDOWS EDITION"
+#endif
         };
         for (int i = 0; i < 13; ++i) {
             int py = 14 + i * 8;
@@ -2979,7 +3022,11 @@ void PT4UI::renderQuitConfirmDialog() {
     uint32_t dark = m_gfx.getPaletteColor(0);
     uint32_t bg = m_gfx.getPatternBg();
 
+#ifdef PT4_ANDROID
     int boxW = 320;
+#else
+    int boxW = 400;
+#endif
     int boxH = 66;
     int bx = (PT4_SCREEN_WIDTH - boxW) / 2;
     int by = (PT4_SCREEN_HEIGHT - boxH) / 2;
@@ -2995,7 +3042,11 @@ void PT4UI::renderQuitConfirmDialog() {
     m_gfx.fillRect(bx + 6, by + 6, boxW - 12, boxH - 12, bg);
     m_gfx.drawRect(bx + 6, by + 6, boxW - 12, boxH - 12, dark);
 
+#ifdef PT4_ANDROID
     m_gfx.drawText(bx + 44, by + 16, "REALLY QUIT PROTRACKER 4.1 ?", PT4Colors::White);
+#else
+    m_gfx.drawText(bx + 20, by + 16, "REALLY QUIT PROTRACKER 4.1 WINDOWS EDITION?", PT4Colors::White);
+#endif
 
     auto drawDlgBtn = [&](int x, int y, int w, int h, const char* txt) {
         m_gfx.fillRect(x, y, w, h, mid);
@@ -3006,8 +3057,13 @@ void PT4UI::renderQuitConfirmDialog() {
         m_gfx.drawTextBold(x + (w - (int)std::strlen(txt) * 7) / 2, y + 4, txt);
     };
 
+#ifdef PT4_ANDROID
     drawDlgBtn(bx + 56,  by + 36, 80, 14, "YES");
     drawDlgBtn(bx + 184, by + 36, 80, 14, "NO");
+#else
+    drawDlgBtn(bx + 96,  by + 36, 80, 14, "YES");
+    drawDlgBtn(bx + 224, by + 36, 80, 14, "NO");
+#endif
 }
 
 void PT4UI::renderAboutScreen() {
@@ -3029,10 +3085,16 @@ void PT4UI::renderAboutScreen() {
     m_gfx.fillRect(startX + 12, startY + 16, boxW - 24, boxH - 32, PT4Colors::DarkBlue);
     m_gfx.drawRect(startX + 12, startY + 16, boxW - 24, boxH - 32, PT4Colors::Black);
 
+#ifdef PT4_ANDROID
     m_gfx.drawTextBold(startX + 220, startY + 4, "ABOUT PROTRACKER V4.1");
-
     m_gfx.drawText(startX + 32, startY + 28, "PROTRACKER V4.1 - DEDICATED TO ALL AMIGIANS ALL OVER THE WORLD", PT4Colors::White);
     m_gfx.drawText(startX + 32, startY + 44, "NATIVE WINDOWS C++ PORT:", PT4Colors::Yellow);
+#else
+    const char* edition = "PROTRACKER 4.1 WINDOWS EDITION";
+    m_gfx.drawTextBold(startX + (boxW - (int)std::strlen(edition) * 7) / 2, startY + 4, edition);
+    m_gfx.drawText(startX + 32, startY + 28, "DEDICATED TO ALL AMIGIANS ALL OVER THE WORLD", PT4Colors::White);
+    m_gfx.drawText(startX + 32, startY + 44, "WINDOWS EDITION:", PT4Colors::Yellow);
+#endif
     m_gfx.drawText(startX + 48, startY + 56, "HAMDI OZKAN", PT4Colors::Cyan);
 
     m_gfx.drawText(startX + 32, startY + 76, "ORIGINAL AMIGA PROTRACKER AUTHORS:", PT4Colors::Yellow);
@@ -5171,7 +5233,15 @@ void PT4UI::onMouseDown(int x, int y, bool rightButton) {
             int chanW = (PT4_SCREEN_WIDTH - posColW - scrollBarW) / numChans;
             int clickedChan = (x - posColW) / chanW;
             if (clickedChan >= 0 && clickedChan < numChans) {
+                int cx = posColW + clickedChan * chanW;
+                int cw = (clickedChan == numChans - 1) ? (PT4_SCREEN_WIDTH - scrollBarW - cx) : chanW;
+                PatCellLayout lay = patCellLayout(chanW);
+                bool fits = lay.visChars >= lay.nchars;
+                int scroll = (clickedChan == m_tracker.getCurrentChannel()) ? patScroll(lay, m_tracker.getCurrentDigit()) : 0;
+                int textX = fits ? cx + std::max(2, (cw - lay.textW) / 2) : cx + 2;
+                int idx = (x - textX) / std::max(1, lay.charW) + scroll;
                 m_tracker.setChannel(clickedChan);
+                m_tracker.setDigit(patDigitFromIndex(lay.spaced, idx));
             }
         }
     }
@@ -5829,12 +5899,12 @@ void PT4UI::onKeyDown(int vkCode, bool shift, bool ctrl, bool alt) {
             m_tracker.setDigit(m_tracker.getCurrentDigit() - 1);
         } else if (m_tracker.getCurrentChannel() > 0) {
             m_tracker.setChannel(m_tracker.getCurrentChannel() - 1);
-            m_tracker.setDigit(5);
+            m_tracker.setDigit(7);
         }
         return;
     }
     if (vkCode == VK_RIGHT) {
-        if (m_tracker.getCurrentDigit() < 5) {
+        if (m_tracker.getCurrentDigit() < 7) {
             m_tracker.setDigit(m_tracker.getCurrentDigit() + 1);
         } else if (m_tracker.getCurrentChannel() < m_tracker.getNumChannels() - 1) {
             m_tracker.setChannel(m_tracker.getCurrentChannel() + 1);

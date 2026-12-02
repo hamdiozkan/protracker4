@@ -95,6 +95,9 @@ void pt4_close(pt4_song *s)
     if (!s) return;
     for (i = 0; i <= PT4_MAXSMP; i++) pt4__free(s, s->smp[i].env.len);
     pt4__free(s, s->pat);
+    pt4__free(s, s->volplane);
+    pt4__free(s, s->mcmd);
+    pt4__free(s, s->mprm);
     pt4__free(s, s->arena);
     pt4__free(s, s->pristine);
     pt4__free(s, s);

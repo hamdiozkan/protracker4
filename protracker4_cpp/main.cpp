@@ -381,7 +381,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     g_app = &app;
 
     if (!app.audio.init()) {
-        MessageBoxA(NULL, "Failed to initialize Windows WaveOut audio output!", "ProTracker 4.1 Error", MB_ICONERROR);
+        MessageBoxA(NULL, "Failed to initialize Windows WaveOut audio output!", "Protracker 4.1 Windows Edition", MB_ICONERROR);
         return 1;
     }
 
@@ -560,7 +560,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     HWND hwnd = CreateWindowExA(
         WS_EX_APPWINDOW | WS_EX_ACCEPTFILES,
         g_szClassName,
-        "ProTracker 4.1.2 - Amiga Music Tracker (Native C++ Port)",
+        "Protracker 4.1 Windows Edition",
         winStyle,
         winX, winY,
         winW, winH,
