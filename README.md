@@ -30,10 +30,7 @@ Bu program, ProTracker 4.1.2'nin Windows için yazılmış halidir. Arayüz C++1
 
 ## İndir
 
-Hazır programlar [v4.1.15 sürümünün Assets](https://github.com/hamdiozkan/protracker4/releases/tag/v4.1.15) bölümünden indirilmektedir.
-
-- [Protracker41-Windows-Edition-x64.exe](https://github.com/hamdiozkan/protracker4/releases/download/v4.1.15/Protracker41-Windows-Edition-x64.exe)
-- [Protracker41-Windows-Edition-x86.exe](https://github.com/hamdiozkan/protracker4/releases/download/v4.1.15/Protracker41-Windows-Edition-x86.exe)
+Hazır programlar [Releases](https://github.com/hamdiozkan/protracker4/releases) sayfasından indirilmektedir.
 
 Geliştirme günlüğü [CHANGELOG.md](CHANGELOG.md) dosyasında bulunmaktadır. Port notları [README_PORT.md](README_PORT.md) dosyasında bulunmaktadır.
 
