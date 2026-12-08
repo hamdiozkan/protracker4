@@ -134,6 +134,12 @@ private:
     std::string m_fxPath[32];
     std::vector<uint8_t> m_instState[64];
     std::vector<uint8_t> m_fxState[32];
+    int m_instProgram[64] = {
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
+    };
     std::vector<Plugin*> m_insts;      // VSTi instances (sample, track)
     Plugin* m_fxInst[32] = {};
     ChanState m_cs[32];

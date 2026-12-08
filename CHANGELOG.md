@@ -4,6 +4,21 @@ Bu dosya, **ProTracker 4.1 Windows Edition** (Windows x64 / x86) projesinin geli
 
 ---
 
+## [4.1.17] — 2026-12-08 — VSTi/VSTfx Preset Düzeltmeleri, Format & Replay İyileştirmeleri
+
+### VSTi / VSTfx Preset ve Durum Yönetimi (`pt4_vst.*`, `pt4_ui.cpp`)
+- `flagChunks` kullanan VSTi eklentilerinde (Full Bucket serisi vb.) seçilen aktif preset'in çalma sırasında 0. preset'e dönmesi sorunu giderildi (`PT4K`: hem bank chunk `effGetChunk(0)` hem aktif preset chunk `effGetChunk(1)` birlikte alınıp geri yükleniyor).
+- Chunk kullanmayan (`!flagChunks`) VST2 eklentileri için program numarası (`effGetProgram` / `effSetProgram`) ve tüm parametre değerleri (`PT4P`) yakalanıp kaydedilecek şekilde güncellendi.
+- Çalma başlatılırken (`startPlayback`) ve VST editör penceresi kapatıldığında (`takeEditorClosed`) aktif preset ve parametrelerin tüm kanallara anında aktarılması sağlandı.
+- Tarama sırasında `effStartProcess` çağrılmamış eklentilerde `effStopProcess` çağrılmasından kaynaklanan olası çökmeler engellendi ve `hostCallback` null kontrolleri eklendi.
+
+### Sample, Modül Formatları ve Ses Motoru (`pt4_ui.cpp`, `pt4_formats.cpp`, `pt4_modformats.cpp`, `libpt4`)
+- IFF (`8SVX` sıkıştırmasız / Fibonacci Delta / Exponential Delta, `16SV`, stereo `CHAN` ve çok oktav), WAV (8/16/24/32-bit PCM, 32-bit float, `smpl` loop), AIFF/AIFC ve ham RAW/SMP sample yükleme desteği düzeltildi.
+- `libpt4` replay, voice ve `.mod`/`.xmod` format yükleme/kaydetme akışlarında iyileştirmeler yapıldı.
+- `ABOUT` ekranına build numarası, derleme tarihi ve saati eklendi.
+
+---
+
 ## [4.1.15] — 2026-11-28 — Piyano Toggle İkonu ve PATHS Browse Düzeltmesi
 
 ### MULTI adım ayarı (`pt4_tracker.*`, `pt4_optpages.*`, `pt4_opttables.h`)

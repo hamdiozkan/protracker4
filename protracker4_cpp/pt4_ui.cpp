@@ -3102,7 +3102,8 @@ void PT4UI::renderAboutScreen() {
     m_gfx.drawText(startX + 48, startY + 100, "AKUSTIKRAUSCH (ANDREAS WENDORF)", PT4Colors::White);
     m_gfx.drawText(startX + 48, startY + 112, "AMIGA FREELANCERS (LARS HAMRE) & CRYPTOBURNERS", m_gfx.getPaletteColor(2));
 
-    m_gfx.drawText(startX + 32, startY + 132, "CLICK ANYWHERE OR PRESS ESC TO RETURN TO PATTERN EDITOR", PT4Colors::Green);
+    m_gfx.drawText(startX + 32, startY + 128, "BUILD: #4102  " __DATE__ "  " __TIME__, PT4Colors::Yellow);
+    m_gfx.drawText(startX + 32, startY + 144, "CLICK ANYWHERE OR PRESS ESC TO RETURN TO PATTERN EDITOR", PT4Colors::Green);
 }
 
 void PT4UI::onModuleLoaded(const std::string& path) {
@@ -3126,6 +3127,10 @@ void PT4UI::startPlayback(int mode, bool record) {
     bool pat = (mode == 1);
     m_audio.stopPreview();
     if (!prepareSong(pat)) { setStatusMessage("CAN'T PLAY THIS SONG"); return; }
+    {
+        PT4Vst& v = PT4Vst::get();
+        if (v.hasAssignments()) v.prepare(m_tracker);
+    }
     pt4_song* s = m_tracker.getLibpt4Song();
     int order = pat ? 0 : m_tracker.getCurrentOrder();
     int row = (mode == 2) ? m_tracker.getCurrentRow() : 0;
@@ -3148,7 +3153,7 @@ void PT4UI::afterInput() {
         PT4Vst& v = PT4Vst::get();
         if (v.hasAssignments() || v.active()) {
             uint64_t h = v.usageHash(m_tracker);
-            if (h != m_vstHash) { m_vstHash = h; v.prepare(m_tracker); }
+            if (h != m_vstHash || v.takeEditorClosed()) { m_vstHash = h; v.prepare(m_tracker); }
         }
     }
     if (!m_tracker.checkModified()) return;

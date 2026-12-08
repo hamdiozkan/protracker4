@@ -57,7 +57,7 @@ struct VstTimeInfo {
 };
 enum {
     kMagic = 0x56737450, // 'VstP'
-    effOpen = 0, effClose = 1, effGetProgram = 3, effSetSampleRate = 10, effSetBlockSize = 11, effMainsChanged = 12,
+    effOpen = 0, effClose = 1, effGetProgram = 3, effSetProgram = 4, effSetSampleRate = 10, effSetBlockSize = 11, effMainsChanged = 12,
     effEditGetRect = 13, effEditOpen = 14, effEditClose = 15, effEditIdle = 19, effGetChunk = 23, effSetChunk = 24,
     effProcessEvents = 25, effGetEffectName = 45, effGetVendorString = 47, effGetProductString = 48,
     effCanDo = 51, effStartProcess = 71, effStopProcess = 72,
@@ -81,12 +81,20 @@ intptr_t hostCallback(AEffect*, int32_t op, int32_t, intptr_t, void* ptr, float)
         return (intptr_t)&g_time;
     case amGetSampleRate: return (intptr_t)g_sr;
     case amGetBlockSize: return 1024;
-    case amGetVendorString: std::strcpy((char*)ptr, "ProTracker 4.1 Native"); return 1;
-    case amGetProductString: std::strcpy((char*)ptr, "PT4 VST Host"); return 1;
+    case amGetVendorString:
+        if (!ptr) return 0;
+#ifdef PT4_ANDROID
+        std::strcpy((char*)ptr, "ProTracker 4.1 Native");
+#else
+        std::strcpy((char*)ptr, "Protracker 4.1 Windows Edition");
+#endif
+        return 1;
+    case amGetProductString: if (!ptr) return 0; std::strcpy((char*)ptr, "PT4 VST Host"); return 1;
     case amGetVendorVersion: return 1;
     case amGetLanguage: return 1;
     case amCanDo: {
         const char* s = (const char*)ptr;
+        if (!s) return 0;
         if (!std::strcmp(s, "sendVstEvents") || !std::strcmp(s, "sendVstMidiEvent") || !std::strcmp(s, "sizeWindow") ||
             !std::strcmp(s, "receiveVstTimeInfo")) return 1;
         return 0; }
@@ -111,6 +119,7 @@ struct PT4Vst::Plugin {
     HWND editor = nullptr;
     int numIn = 2, numOut = 2;
     bool wasActive = false;
+    bool started = false;
     int live = 0; // frames left until a live instrument is considered silent
 
     intptr_t disp(int32_t op, int32_t idx = 0, intptr_t val = 0, void* ptr = nullptr, float opt = 0.f) {
@@ -179,6 +188,7 @@ PT4Vst::Plugin* PT4Vst::loadPlugin(const std::string& path, bool forScan) {
     p->disp(effSetBlockSize, 0, 1024);
     p->disp(effMainsChanged, 0, 1);
     p->disp(effStartProcess);
+    p->started = true;
     for (int c = 0; c < 2; ++c) { p->in[c].assign(1024, 0.f); p->out[c].assign(1024, 0.f); }
     return p;
 #endif
@@ -191,8 +201,10 @@ void PT4Vst::destroy(Plugin* p) {
 #endif
     delete p->proc;
     if (p->fx) {
-        p->disp(effStopProcess);
-        p->disp(effMainsChanged, 0, 0);
+        if (p->started) {
+            p->disp(effStopProcess);
+            p->disp(effMainsChanged, 0, 0);
+        }
         p->disp(effClose);
     }
 #ifndef PT4_ANDROID
@@ -295,7 +307,7 @@ bool PT4Vst::hasAssignments() const {
 
 void PT4Vst::setInstrument(int s, const std::string& path) {
     if (s < 0 || s >= 64) return;
-    m_instPath[s] = path; m_instState[s].clear();
+    m_instPath[s] = path; m_instState[s].clear(); m_instProgram[s] = -1;
 }
 void PT4Vst::setTrackFx(int t, const std::string& path) {
     if (t < 0 || t >= 32) return;
@@ -314,6 +326,7 @@ void PT4Vst::clearAll() {
         for (auto& s : m_fxPath) s.clear();
         for (auto& v : m_instState) v.clear();
         for (auto& v : m_fxState) v.clear();
+        for (int s = 0; s < 64; ++s) m_instProgram[s] = -1;
         m_active = false;
     }
     for (Plugin* p : old) destroy(p);
@@ -356,16 +369,23 @@ void PT4Vst::prepare(const PT4Tracker& tr) {
             }
     if (need.size() > 24) { auto it = need.begin(); std::advance(it, 24); need.erase(it, need.end()); }
 
-    // 1b. the live instance is the one whose editor the user touches: adopt its state
+    // 1b. the live instance is the one whose editor the user touches: adopt its state & program
     bool stale[64] = {};
     {
         std::lock_guard<std::mutex> lk(m_mx);
         for (int s = 0; s < 64; ++s) {
             Plugin* lv = m_live[s];
-            if (!lv || lv->path != m_instPath[s] || !(lv->proc || (lv->fx && (lv->fx->flags & flagChunks)))) continue;
+            if (!lv || lv->path != m_instPath[s] || !(lv->proc || lv->fx)) continue;
             std::vector<uint8_t> cur;
             captureState(lv, cur);
             if (!cur.empty() && cur != m_instState[s]) { m_instState[s] = cur; stale[s] = true; }
+            if (lv->fx && !(lv->fx->flags & flagChunks) && lv->fx->numPrograms > 0) {
+                int prog = (int)lv->disp(effGetProgram);
+                if (prog >= 0 && prog < lv->fx->numPrograms && prog != m_instProgram[s]) {
+                    m_instProgram[s] = prog;
+                    stale[s] = true;
+                }
+            }
         }
     }
 
@@ -389,6 +409,10 @@ void PT4Vst::prepare(const PT4Tracker& tr) {
         if (!p) continue;
         p->sample = n.first; p->track = n.second;
         applyState(p, m_instState[n.first]);
+        if (p->fx && !(p->fx->flags & flagChunks) && p->fx->numPrograms > 0 &&
+            m_instProgram[n.first] >= 0 && m_instProgram[n.first] < p->fx->numPrograms) {
+            p->disp(effSetProgram, 0, m_instProgram[n.first]);
+        }
         newInst.push_back(p);
     }
     for (int t = 0; t < 32; ++t) {
@@ -434,9 +458,34 @@ void PT4Vst::captureState(Plugin* p, std::vector<uint8_t>& out) {
     }
     if (!p || !p->fx) return;
     if (p->fx->flags & flagChunks) {
-        void* data = nullptr;
-        intptr_t n = p->disp(effGetChunk, 0, 0, &data);
-        if (n > 0 && data) out.assign((uint8_t*)data, (uint8_t*)data + n);
+        void* d0 = nullptr;
+        intptr_t n0 = p->disp(effGetChunk, 0, 0, &d0);
+        void* d1 = nullptr;
+        intptr_t n1 = p->disp(effGetChunk, 1, 0, &d1);
+        if ((n0 > 0 && d0) || (n1 > 0 && d1)) {
+            int32_t prog = (p->fx->numPrograms > 0) ? (int32_t)p->disp(effGetProgram) : -1;
+            uint32_t sz0 = (n0 > 0 && d0) ? (uint32_t)n0 : 0;
+            uint32_t sz1 = (n1 > 0 && d1) ? (uint32_t)n1 : 0;
+            out.resize(16 + sz0 + sz1);
+            std::memcpy(out.data(), "PT4K", 4);
+            std::memcpy(out.data() + 4, &prog, 4);
+            std::memcpy(out.data() + 8, &sz0, 4);
+            std::memcpy(out.data() + 12, &sz1, 4);
+            if (sz0) std::memcpy(out.data() + 16, d0, sz0);
+            if (sz1) std::memcpy(out.data() + 16 + sz0, d1, sz1);
+            return;
+        }
+    }
+    // Non-chunk VST2 plugins (or plugins whose effGetChunk returned 0): save program index + all parameters
+    int32_t prog = (p->fx->numPrograms > 0) ? (int32_t)p->disp(effGetProgram) : 0;
+    int32_t np = std::max(0, p->fx->numParams);
+    out.resize(12 + (size_t)np * 4);
+    std::memcpy(out.data(), "PT4P", 4);
+    std::memcpy(out.data() + 4, &prog, 4);
+    std::memcpy(out.data() + 8, &np, 4);
+    for (int32_t i = 0; i < np; ++i) {
+        float v = p->fx->getParameter ? p->fx->getParameter(p->fx, i) : 0.f;
+        std::memcpy(out.data() + 12 + (size_t)i * 4, &v, 4);
     }
 }
 
@@ -446,7 +495,53 @@ void PT4Vst::applyState(Plugin* p, const std::vector<uint8_t>& st) {
             p->proc->setParam(i, (st[(size_t)i * 2] | (st[(size_t)i * 2 + 1] << 8)) / 65535.f);
         return;
     }
-    if (!p || !p->fx || st.empty() || !(p->fx->flags & flagChunks)) return;
+    if (!p || !p->fx || st.empty()) return;
+    if (st.size() >= 12 && std::memcmp(st.data(), "PT4P", 4) == 0) {
+        int32_t prog = 0, np = 0;
+        std::memcpy(&prog, st.data() + 4, 4);
+        std::memcpy(&np, st.data() + 8, 4);
+        if (p->fx->numPrograms > 0 && prog >= 0 && prog < p->fx->numPrograms) {
+            p->disp(effSetProgram, 0, prog);
+        }
+        if (p->fx->setParameter) {
+            int count = std::min(np, p->fx->numParams);
+            for (int i = 0; i < count && (size_t)(12 + (i + 1) * 4) <= st.size(); ++i) {
+                float v = 0.f;
+                std::memcpy(&v, st.data() + 12 + (size_t)i * 4, 4);
+                p->fx->setParameter(p->fx, i, v);
+            }
+        }
+        return;
+    }
+    if (st.size() >= 16 && std::memcmp(st.data(), "PT4K", 4) == 0) {
+        int32_t prog = -1;
+        uint32_t sz0 = 0, sz1 = 0;
+        std::memcpy(&prog, st.data() + 4, 4);
+        std::memcpy(&sz0, st.data() + 8, 4);
+        std::memcpy(&sz1, st.data() + 12, 4);
+        if ((p->fx->flags & flagChunks) && sz0 > 0 && 16 + (size_t)sz0 <= st.size()) {
+            p->disp(effSetChunk, 0, (intptr_t)sz0, (void*)(st.data() + 16));
+        }
+        if (p->fx->numPrograms > 0 && prog > 0 && prog < p->fx->numPrograms) {
+            p->disp(effSetProgram, 0, prog);
+        }
+        if ((p->fx->flags & flagChunks) && sz1 > 0 && 16 + (size_t)sz0 + (size_t)sz1 <= st.size()) {
+            p->disp(effSetChunk, 1, (intptr_t)sz1, (void*)(st.data() + 16 + sz0));
+        }
+        return;
+    }
+    if (st.size() >= 8 && std::memcmp(st.data(), "PT4C", 4) == 0) {
+        int32_t prog = -1;
+        std::memcpy(&prog, st.data() + 4, 4);
+        if ((p->fx->flags & flagChunks) && st.size() > 8) {
+            p->disp(effSetChunk, 0, (intptr_t)(st.size() - 8), (void*)(st.data() + 8));
+        }
+        if (p->fx->numPrograms > 0 && prog >= 0 && prog < p->fx->numPrograms) {
+            p->disp(effSetProgram, 0, prog);
+        }
+        return;
+    }
+    if (!(p->fx->flags & flagChunks)) return;
     p->disp(effSetChunk, 0, (intptr_t)st.size(), (void*)st.data());
 }
 
@@ -732,6 +827,10 @@ bool PT4Vst::renderSampleSlot(int sample, int midiNote, float seconds, std::vect
     Plugin* p = loadPlugin(path, false);
     if (!p) { g_sr = savedSr; return false; }
     applyState(p, st);
+    if (p->fx && !(p->fx->flags & flagChunks) && p->fx->numPrograms > 0 &&
+        m_instProgram[sample] >= 0 && m_instProgram[sample] < p->fx->numPrograms) {
+        p->disp(effSetProgram, 0, m_instProgram[sample]);
+    }
     size_t total = (size_t)(seconds * rate);
     size_t hold = (size_t)(seconds * 0.72f * rate);
     outMono.resize(total, 0.f);
