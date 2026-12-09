@@ -455,7 +455,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                             for (int16_t x : buf) peak = std::max(peak, (int)std::abs((int)x));
                         }
                         v.liveNote(smp, 69, 0, false);
-                        FILE* lf = fopen("C:\\pt4work\\.tmp\\vstlog.txt", "ab");
+                        FILE* lf = fopen("vstlog.txt", "ab");
                         if (lf) { fprintf(lf, "livetest ready=%d peak=%d\n", ready ? 1 : 0, peak); fclose(lf); }
                     } else if (c == "keyup") {
                         int vk = 0; sscanf(arg, "%i", &vk);
@@ -474,7 +474,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                         app.tracker.stop();
                     } else if (c == "vstscan") {
                         PT4Vst::get().setFolder(arg); PT4Vst::get().scan(true);
-                        FILE* lf = fopen("C:\\pt4work\\.tmp\\vstlog.txt", "ab");
+                        FILE* lf = fopen("vstlog.txt", "ab");
                         if (lf) { for (auto& p : PT4Vst::get().plugins()) fprintf(lf, "plugin %s synth=%d %s\n", p.name.c_str(), p.synth, p.path.c_str()); fclose(lf); }
                     } else if (c == "vsti" || c == "vstfx") {
                         int idx = 0; char pth[800] = {0};
@@ -485,7 +485,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                         // offline render of the first seconds through the VST host; logs the peak per half second
                         pt4_song* sg = app.tracker.getLibpt4Song();
                         std::vector<int16_t> buf(2 * 4096);
-                        FILE* lf = fopen("C:\\pt4work\\.tmp\\vstlog.txt", "ab");
+                        FILE* lf = fopen("vstlog.txt", "ab");
                         int secs = atoi(arg); if (secs <= 0) secs = 2;
                         bool useV = PT4Vst::get().active();
                         if (lf) fprintf(lf, "peak test active=%d err=%s\n", useV, PT4Vst::get().lastError().c_str());
@@ -520,14 +520,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             ExitProcess(0);
         }
     }
-
-
-
-
-
-
-
-
 
     // Register Window Class
     WNDCLASSEXA wc;
