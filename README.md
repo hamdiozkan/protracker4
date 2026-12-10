@@ -9,13 +9,7 @@ Amiga kılavuzları: [ProTracker41/ReadMe.txt](ProTracker41/ReadMe.txt), [ProTra
 
 ## Ekran önizlemeleri
 
-| Tracker + Playlist | Radio Modu |
-| :---: | :---: |
-| ![Tracker ve Playlist](screenshots/new/trcker+plist.png) | ![Radio Modu](screenshots/new/radio.png) |
-
-| Mini Player | Player + 10-Band Equalizer | Player + Playlist |
-| :---: | :---: | :---: |
-| ![Mini Player](screenshots/new/player.png) | ![Player ve 10-Band Equalizer](screenshots/new/player+equ.png) | ![Player ve Playlist](screenshots/new/player+plist.png) |
+Windows portunun ekran görüntüleri ve videosu buraya eklenecek.
 
 ## Ne yapar
 
