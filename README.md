@@ -46,11 +46,13 @@ Program tam ekran açılmaktadır. Kenarlıksız tam ekran ile 1280×720 pencere
 
 Hücre notası 1 ile 120 arasında tutulmaktadır. `49` klasik C-1 olarak alınmıştır, `84` B-3 olarak alınmıştır, `61` ise sample'ın kendi hızı olarak bırakılmıştır. Klavyedeki oktav −3 ile 6 arasında tutulmaktadır. Bütün notalar 49 ile 84 arasındaysa parça klasik bir MOD gibi, birebir aynı çalınmaktadır. Bu aralığın dışına taşan notalar `.mod` kaydında oktav katlanmaktadır. Durum çubuğuna kaç notanın katlandığı yazılmaktadır.
 
+Genişletilmiş Modül Motoru (v4.1.18): Klasik .mod dosyaları ve tracker üzerinde düzenlenip kaydedilen modüller libpt4 üzerinden çalmaya devam ederken; XM, S3M ve IT formatları aynı waveOut 48 kHz 16-bit stereo çıkışına bağlı 10 oktavlık (C-0 – B-9) ve kayan nokta mikserli pt4x ses motoru ile yürütülmektedir. Bu sayede her örnek kendi orijinal c4freq (c5) örnekleme hızında, oktav kayması ve üst nota kırpılması olmadan çalınmakta; pattern ekranında orijinal notalar birebir görüntülenmektedir.
+
 ## Beş görselleştirici
 
 Sağ üst yarı görselleştiriciye ayrılmıştır. Oraya tıklanınca şu beş mod arasında geçilmektedir:
 
-1. **Analyzer.** 32 bant bulunmaktadır. Çubuklar tepeyi bir süre tutmaktadır.
+1. **Analyzer.** 32 bant bulunmaktadır. 
 2. **8 kanal osiloskop.** Klasik şeritler çizilmektedir.
 3. **Çok kanal çizgi osiloskop.** 8 kanala kadar tek satır çizilmektedir. 9 ile 32 kanal arasında iki satırlık ızgara kullanılmaktadır. Her kanal kendi 48 kHz dalgasını göstermektedir.
 4. **Çizgi spektrum.** Sağ alanı dolduran gölgeli bir frekans çizgisi çizilmektedir.
@@ -77,7 +79,7 @@ Piyanonun yüksekliği üst kenarından sürüklenerek 44 ile 150 piksel arasın
 - **XMOD.** Bu sürümün kendi dosyasıdır. Şarkı, pattern'ler, 64 enstrümanın PCM'i, synth, SF2 ve VST atamaları ile 32 kanalın efekt zinciri tek dosyada tutulmaktadır.
 - **WAV.** Kayıt 48 kHz, 16 bit ve stereo olarak yapılmaktadır. Parça bitene kadar yazılmaktadır. Parçada VST, SoundFont, synth veya efekt varsa onlar da mikse girmektedir.
 
-MOD veya XM olarak kaydedilirken PCM'i boş olan SF2, synth ve VST enstrümanları C-2'de 8 bit sample'a çevrilmektedir. Klasik bir ProTracker onları da çalmaktadır.
+MOD veya XM olarak kaydedilirken PCM'i boş olan SF2, synth ve VST enstrümanları C-2'de 8 bit sample'a çevrilmektedir.
 
 ## Enstrümanlar
 
@@ -87,11 +89,11 @@ Ana ekrandaki **INSTR** düğmesi 63 slotu listelemektedir. Listede ad, tür (PC
 
 ### SoundFont 2
 
-Program `.sf2` dosyasını kendisi okumaktadır. Bunun için ayrı bir SoundFont kütüphanesi gerekmemektedir. Bir font seçilince ilk preset atanmakta ve panel açılmaktadır. `<` ve `>` ile preset değiştirilmektedir. Ortaya basılınca banka ve preset listesi sayfalar halinde açılmaktadır. **GENERAL SF2** değişince parçadaki bütün SF2 enstrümanları yeni fonta geçmektedir. Banka ve preset yeni fontta duruyorsa aynen korunmaktadır.
+Program `.sf2` dosyasını açabilmektedir. Bunun için ayrı bir SoundFont kütüphanesi gerekmemektedir. Bir font seçilince ilk preset atanmakta ve panel açılmaktadır. `<` ve `>` ile preset değiştirilmektedir. Ortaya basılınca banka ve preset listesi sayfalar halinde açılmaktadır. **GENERAL SF2** değişince parçadaki bütün SF2 enstrümanları yeni fonta geçmektedir. Bank ve preset yeni fontta duruyorsa aynen korunmaktadır.
 
 ### Yerleşik synthesizer
 
-Synth sekiz sesli olarak yapılmıştır. Yirmi parametresi ve on bir kategoride 222 hazır preset'i bulunmaktadır. Kaydırıcılar sayı kutusu olarak konulmamıştır. Tutulup çekilmektedir. Etiket `SAW` veya `LOWPASS` gibi okunmaktadır.
+Synth sekiz sesli olarak yapılmıştır. Yirmi parametresi ve on bir kategoride 222 hazır preset'i bulunmaktadır. 
 
 ### VST2
 
@@ -103,13 +105,13 @@ Reverb, delay, chorus, flanger, phaser, distortion, bitcrusher, EQ, compressor, 
 
 ## Sampler
 
-Dalga formunun üzerinde fareyle bir bölge seçilebilmektedir. Yeşil loop başlangıcı ve bitişi sürüklenebilmektedir. Tekerlek ile iki kat yakınlaştırılmaktadır. Panele maximize, normalize, DC, boost, invert, backwards, interpol, cut, copy, paste, tunetone, upsample ve downsample konulmuştur.
+Dalga formunun üzerinde seçim desteği eklenmiştir. Yeşil dikey çizgi, loop başlangıcı ve bitişidir, sürüklenebilmektedir. Tekerlek ile iki kat yakınlaştırılmaktadır. Panele maximize, normalize, DC, boost, invert, backwards, interpol, cut, copy, paste, tunetone, upsample ve downsample konulmuştur.
 
 ## Disk Op
 
 Ekran dört kolon ve on bir satır olarak kurulmuştur. LOAD ve SAVE satır satır durmaktadır: WAV, module, song, track, sample ve pattern. VST, SF2, synth ve FX aynı ızgaraya yerleştirilmiştir. Seçili dosya `.dll` veya `.sf2` ise doğrudan açılmaktadır. Listenin tepesindeki `..` ile bir yukarı çıkılmaktadır. Sağa kırmızı, sürüklenebilir bir scrollbar konulmuştur. Sürücüler DEVICES menüsüne alınmıştır.
 
-PATHS penceresinde modül, sample, VST, SF2 ve genel SF2 klasörleri ayrı tutulmaktadır. BROWSE, tıklanan satırın kutusunu kendisi açmaktadır. Seçilen klasör yanlış satıra yazılmamaktadır.
+PATHS penceresinde modül, sample, VST, SF2 ve genel SF2 klasörleri ayrı tutulmaktadır. 
 
 ## Kısayollar
 
@@ -135,7 +137,7 @@ PATHS penceresinde modül, sample, VST, SF2 ve genel SF2 klasörleri ayrı tutul
 
 ## Derleme
 
-Program yalnızca Windows API ile derlenmektedir: `gdi32`, `user32`, `winmm`, `shell32` ve `comdlg32`. Hazır `exe` depoya konulmamıştır.
+Program yalnızca Windows API ile derlenmektedir: `gdi32`, `user32`, `winmm`, `shell32` ve `comdlg32`. 
 
 ```cmd
 cd protracker4_cpp
@@ -145,11 +147,9 @@ cmake .. -G "Visual Studio 15 2017"
 cmake --build . --config Release
 ```
 
-Çıktı `protracker4_cpp/build/Release/ProTracker41_Native.exe` dosyası olmaktadır. Pencerenin adı **Protracker 4.1 Windows Edition** olarak konulmuştur.
-
 ## Künye
 
-ProTracker 4.1, Tom Beyer, Oliver Ickler, Haavard Pedersen ve Akustikrausch (Andreas Wendorf) tarafından yazılmıştır. 3.15 sürümü CryptoBurners'a aittir. ProTracker, Lars Hamre ve Amiga Freelancers tarafından yazılmıştır. Windows sürümü Hamdi Özkan tarafından taşınmıştır.
+ProTracker 4.1, Tom Beyer, Oliver Ickler, Haavard Pedersen ve Akustikrausch (Andreas Wendorf) tarafından yazılmıştır. 3.15 sürümü CryptoBurners'a aittir. ProTracker, Lars Hamre ve Amiga Freelancers tarafından yazılmıştır. Windows sürümüne Hamdi Özkan tarafından port edilmiştir.
 
 Bu adların hepsi About kutusunda durmaktadır. Tom Beyer, ProTracker 4 kaynağını şu şartla açmıştır: kaynak, programın About kutusunda bütün geliştiricilerin adları göründüğü sürece kullanılabilmektedir.
 
