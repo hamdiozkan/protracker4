@@ -1,6 +1,6 @@
 # Protracker 4.1 Windows Edition
 
-Bu program, ProTracker 4.1.2'nin Windows için yazılmış halidir. Arayüz C++17 ve Win32 ile çizilmektedir. Sesi `libpt4` tarafından çalınmaktadır. Ekran Amiga sürümündeki gibi durmaktadır. Karışım 48 kHz'de yapılmaktadır ve 32 kanala kadar çıkmaktadır. SoundFont, yerleşik synthesizer, VST2 ve on sekiz efekt eklenmiştir.
+Bu program, ProTracker 4.1.2'nin Windows için yazılmış halidir. Arayüz C++17 ve Win32 ile oluşturulmuştur. Ses motoru orjinal `libpt4` tarafından çalınmaktadır.  Mixing 48 kHz'de yapılmaktadır ve 32 kanala kadar çıkmaktadır. SoundFont desteği, yerleşik synthesizer, VST2 ve 18 yerleşik efekt eklenmiştir.
 
 ## Video
 
@@ -10,23 +10,23 @@ Bu program, ProTracker 4.1.2'nin Windows için yazılmış halidir. Arayüz C++1
 
 ![Ana ekran, 32 kanal ve analyzer](screenshots/01-ana-ekran.jpg)
 
-*Ana ekranda 32 kanal, kanal VU'ları ve analyzer açık bırakılmıştır.*
+*Ana ekranda 32 kanal, kanal VU'ları ve analyzer görülmektedir.*
 
 ![Setup: 32 kanal, 48 kHz WaveOut](screenshots/02-setup.jpg)
 
-*Setup ekranında 32 kanal bulunmaktadır. Miks 48 kHz'de yapılmaktadır. Çıkış Win32 WaveOut olarak verilmektedir.*
+*Setup ekranı. Miks 48 kHz'de yapılmaktadır. Çıkış şimdilik Win32 WaveOut olarak verilmektedir.*
 
 ![Disk Op ve 32 kanal osiloskop](screenshots/03-diskop.jpg)
 
-*Disk Op'ta XM, S3M ve IT aynı listede tutulmaktadır. Sağda 32 kanalın osiloskobu bulunmaktadır.*
+*Disk Op'ta XM, S3M ve IT aynı listede görüntülenmektedir.*
 
 ![Sampler ve çizgi spektrum](screenshots/04-sampler.jpg)
 
-*Sampler ve çizgi spektrum açılmıştır.*
+*Sampler ve line spektrum.*
 
 ![Piyano ve 32 kanal çizgi osiloskop](screenshots/05-piyano.jpg)
 
-*Piyano açık bırakılmıştır. Çalan nota yeşil gösterilmektedir. Üstte 32 kanalın çizgi osiloskopları bulunmaktadır.*
+*Piyano görünümünde çalan nota yeşil gösterilmektedir. Real time çaldığınızda bastığınız notaları da burada görürüsünüz.*
 
 ## İndir
 
@@ -36,9 +36,9 @@ Geliştirme günlüğü [CHANGELOG.md](CHANGELOG.md) dosyasında bulunmaktadır.
 
 ## Arayüz
 
-Ana ekran orijinal `mainscreen_41.iff` grafiğiyle, 5×8 ve 6×8 bitmap fontla ve aynı buton yerleriyle çizilmektedir. Setup, Sampler, Disk Op, Help ve seçenek sayfaları da orijinal ILBM resimlerinden getirilmektedir. Üstte kırmızı tutamaçlı bir master volume bulunmaktadır. Bu sürgü şarkının, SoundFont'un, synth'in, VST'nin ve sample önizlemenin sesini birlikte kısmaktadır. Sağ tık ile ses %100 yapılmaktadır.
+Ana ekran orijinal `mainscreen_41.iff` grafiğiyle, 5×8 ve 6×8 bitmap fontla ve aynı buton yerleriyle oluşturuldu. Setup, Sampler, Disk Op, Help ve seçenek sayfaları da orijinal ILBM resimlerinden getirildi. Üste kırmızı tutamaçlı bir master volume eklendi. Bu sürgü şarkının, SoundFont'un, synth'in, VST'nin ve sample önizlemenin sesini birlikte kısmaktadır. Sağ tık ile ses %100 yapılmaktadır.
 
-Program tam ekran açılmaktadır. Kenarlıksız tam ekran ile 1280×720 pencere arasında geçilebilmektedir. Son boyut `pt4_window.cfg` dosyasına yazılmaktadır.
+Program tam ekran açılmaktadır. Kenarlıksız tam ekran ile 1280×720 pencere arasında geçilebilmektedir. Son boyut EXE yanında `pt4_window.cfg` dosyasına yazılmaktadır.
 
 ## Otuz iki kanal
 
