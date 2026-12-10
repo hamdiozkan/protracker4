@@ -11,8 +11,11 @@
 #include <mmsystem.h>
 #include <vector>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include "libpt4/include/pt4.h"
+
+namespace pt4x { class Mixer; }
 
 #define PT4_AUDIO_SAMPLE_RATE 48000
 #define PT4_AUDIO_BUFFER_FRAMES 1024
@@ -30,17 +33,34 @@ public:
 
     void setSong(pt4_song* song);
     void setSongAt(pt4_song* song, int order, int row, int speed, int tempo);
+    void setExtMixer(std::shared_ptr<pt4x::Mixer> mixer);
+    std::shared_ptr<pt4x::Mixer> getExtMixer() const { return m_extMixer; }
     void setStereoQuarters(int q); // PT4_OPT_STEREO: 0 = 100 % .. 4 = mono
     pt4_song* getSong() const { return m_song; }
 
     void play();
     void pause();
     void stop();
+    void softStop();
+    void jumpTo(int order, int row, int speed, int tempo);
     bool isPlaying() const { return m_playing.load(); }
+    void setSongLoop(bool loop);
+    bool getSongLoop() const { return m_songLoop.load(); }
+    bool consumeSongFinished() { return m_songFinished.exchange(false); }
     void stepOffline(int numBuffers = 1);
 
     void setMasterVolume(int volume); // 0..64
     int getMasterVolume() const { return m_masterVolume; }
+
+    // 10-Band Stereo Equalizer
+    static const int EQ_BANDS = 10;
+    void setEqEnabled(bool en);
+    bool isEqEnabled() const { return m_eqEnabled; }
+    void setEqBand(int band, float db); // band 0..9, db -12..+12
+    float getEqBand(int band) const { return (band >= 0 && band < EQ_BANDS) ? m_eqDb[band] : 0.0f; }
+    void setEqPreamp(float db);
+    float getEqPreamp() const { return m_eqPreampDb; }
+    void resetEq();
     void setLiveChannel(int ch) { m_liveChannel.store(ch); } // channel that shows live (piano) notes
     std::atomic<int> m_liveChannel{0};
 
@@ -76,10 +96,15 @@ private:
     int16_t* m_buffers[PT4_AUDIO_NUM_BUFFERS];
 
     pt4_song* m_song;
+    std::shared_ptr<pt4x::Mixer> m_extMixer;
     mutable std::mutex m_mutex;
 
     std::atomic<bool> m_playing;
     std::atomic<bool> m_shuttingDown;
+    std::atomic<bool> m_softStopping{false};
+    float m_softStopGain = 1.0f;
+    std::atomic<bool> m_songLoop{true};
+    std::atomic<bool> m_songFinished{false};
     std::atomic<int> m_curOrder;
     std::atomic<int> m_curRow;
     std::atomic<uint32_t> m_elapsedSeconds;
@@ -113,6 +138,14 @@ private:
     float m_spectrumPeaks[PT4_SPECTRUM_BANDS];
     int m_spectrumHold[PT4_SPECTRUM_BANDS];
     float m_specAgc;
+
+    // 10-Band Peaking Biquad Equalizer
+    struct EqBiquad { float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1L = 0, z2L = 0, z1R = 0, z2R = 0; };
+    bool m_eqEnabled = false;
+    float m_eqPreampDb = 0.0f;
+    float m_eqDb[10] = {};
+    EqBiquad m_eq[10];
+    void updateEqCoeffs(int band);
 };
 
 #endif // PT4_AUDIO_H

@@ -16,6 +16,8 @@
 #include <vector>
 #include <memory>
 #include <functional>
+#include <mutex>
+#include <atomic>
 
 #ifdef PT4_ANDROID
 typedef void* HWND;
@@ -59,7 +61,8 @@ enum PT4ScreenMode {
     SCREEN_DISKOP,
     SCREEN_SETUP,
     SCREEN_PLST,
-    SCREEN_INFO
+    SCREEN_INFO,
+    SCREEN_PLAYLIST
 };
 
 enum PT4VisualizerMode {
@@ -74,6 +77,11 @@ class PT4UI {
 public:
     PT4UI(PT4Graphics& gfx, PT4Tracker& tracker, PT4Audio& audio);
     ~PT4UI();
+    void setMiniPlayerState(bool mini, bool eqOpen, bool plOpen) {
+        m_miniPlayerMode = mini;
+        m_miniEqOpen = eqOpen;
+        m_miniPlOpen = plOpen;
+    }
 
     void update();
     void render();
@@ -407,6 +415,53 @@ private:
     void loadDefaultPaths();
     std::string browseFolderDialog(HWND owner, const char* title);
     void refreshDiskOpFiles();
+
+    // Playlist & Radio
+    struct PlaylistItem { std::string path, title; };
+    std::vector<PlaylistItem> m_playlist;
+    int m_playlistSel = -1;
+    int m_playlistPlayingIdx = -1;
+    int m_playlistScroll = 0;
+    int m_playlistHeld = 0, m_playlistHeldTicks = 0;
+    bool m_playlistLoaded = false;
+    bool m_playlistMode = false;
+    int m_playlistPlayType = 0; // 0: SEQ, 1: REPEAT, 2: RANDOM
+    void playlistLoad();
+    void playlistSave();
+    void renderPlaylistScreen();
+    void handlePlaylistClick(int x, int y, bool rightButton);
+    void playlistAddFiles();
+    void playlistPlayIndex(int idx);
+    void playlistAdvance();
+
+    bool m_radioMode = false;
+    std::atomic<bool> m_radioBusy{false};
+    std::mutex m_radioMutex;
+    bool m_radioReady = false;
+    std::vector<uint8_t> m_radioBytes;
+    std::string m_radioFilename;
+    std::string m_radioError;
+    void radioNextTrack();
+    void radioApplyReady();
+    void startPlaybackInternal(int mode, bool record);
+    int m_resumeOrder = 0;
+    int m_resumeRow = 0;
+
+    bool m_miniPlayerMode = false;
+    bool m_miniVolDrag = false;
+    bool m_miniEqOpen = false;
+    bool m_miniPlOpen = false;
+    int m_miniEqPreset = 0;
+    int m_miniEqDragBand = -1; // -1 none, 0 preamp, 1..10 bands
+    int m_miniPlLastClick = -1;
+    int m_miniPlDblTimer = 0;
+    void syncMiniWindow(bool enterMini);
+    void renderMiniPlayer();
+    void renderMiniEqPanel(int ox);
+    void renderMiniPlPanel(int ox);
+    void handleMiniPlayerClick(int x, int y, bool rightButton);
+    bool handleMiniEqClick(int ox, int x, int y);
+    bool handleMiniPlClick(int ox, int x, int y, bool rightButton);
 };
 
 #ifdef PT4_ANDROID

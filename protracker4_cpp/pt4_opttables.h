@@ -171,8 +171,9 @@ static const PT4OptBtn pt4_tbl_page7[] = {
     { 15, 1, 502, 77, 547, 87 },
     { 16, 1, 548, 77, 593, 87 },
     { 17, 1, 594, 77, 639, 87 },
+    { 18, 0, 360, 99, 639, 109 },
 };
-static const int pt4_tbl_page7_n = 17;
+static const int pt4_tbl_page7_n = 18;
 
 static const PT4OptBtn pt4_tbl_page8[] = {
     { 1, 1, 596, 112, 639, 120 },

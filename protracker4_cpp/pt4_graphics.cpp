@@ -1015,3 +1015,53 @@ void PT4Graphics::present(HDC hdc, int destX, int destY, int destW, int destH) {
     );
     if (memDC) BitBlt(hdc, destX, destY, destW, destH, memDC, 0, 0, SRCCOPY);
 }
+
+void PT4Graphics::presentRect(HDC hdc, int destX, int destY, int destW, int destH, int srcW, int srcH) {
+    if (destW <= 0 || destH <= 0 || srcW <= 0 || srcH <= 0) return;
+    srcW = std::min(srcW, PT4_SCREEN_WIDTH);
+    srcH = std::min(srcH, PT4_SCREEN_HEIGHT);
+    m_subBuffer.resize((size_t)srcW * (size_t)srcH);
+    for (int r = 0; r < srcH; ++r) {
+        std::memcpy(m_subBuffer.data() + (size_t)r * srcW,
+                    m_buffer.data() + (size_t)r * PT4_SCREEN_WIDTH,
+                    (size_t)srcW * sizeof(uint32_t));
+    }
+    BITMAPINFO bmi = m_bmi;
+    bmi.bmiHeader.biWidth = srcW;
+    bmi.bmiHeader.biHeight = -srcH;
+
+    static HDC memDC = nullptr;
+    static HBITMAP memBmp = nullptr, oldBmp = nullptr;
+    static int memW = 0, memH = 0;
+    if (!memDC || memW != destW || memH != destH) {
+        if (memDC) {
+            SelectObject(memDC, oldBmp);
+            DeleteObject(memBmp);
+            DeleteDC(memDC);
+            memDC = nullptr; memBmp = nullptr;
+        }
+        memDC = CreateCompatibleDC(hdc);
+        memBmp = CreateCompatibleBitmap(hdc, destW, destH);
+        if (!memDC || !memBmp) {
+            if (memBmp) DeleteObject(memBmp);
+            if (memDC) DeleteDC(memDC);
+            memDC = nullptr; memBmp = nullptr; memW = memH = 0;
+        } else {
+            oldBmp = (HBITMAP)SelectObject(memDC, memBmp);
+            memW = destW; memH = destH;
+        }
+    }
+    HDC target = memDC ? memDC : hdc;
+    int tx = memDC ? 0 : destX, ty = memDC ? 0 : destY;
+    SetStretchBltMode(target, COLORONCOLOR);
+    StretchDIBits(
+        target,
+        tx, ty, destW, destH,
+        0, 0, srcW, srcH,
+        m_subBuffer.data(),
+        &bmi,
+        DIB_RGB_COLORS,
+        SRCCOPY
+    );
+    if (memDC) BitBlt(hdc, destX, destY, destW, destH, memDC, 0, 0, SRCCOPY);
+}

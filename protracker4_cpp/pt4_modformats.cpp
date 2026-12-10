@@ -4,6 +4,7 @@
 // so an IT note i becomes the cell note i + 1 and an S3M note v (octave * 12 + semitone) becomes v + 13, each
 // shifted by the whole semitones that the sample's C5Speed needs. The remaining fraction goes into the finetune.
 #include "pt4_formats.h"
+#include "pt4_xsong.h"
 #include "pt4_vst.h"
 #include <algorithm>
 #include <cmath>
@@ -363,7 +364,9 @@ bool convertPatterns(PT4Tracker& tr, ImportCtx& cx, const std::vector<int>& srcO
                 }
                 // main effect
                 Fx fx;
-                if (c.cmd > 0 && dst.mcmd == 0) fx = mapEffect(cx.it, c.cmd, c.prm, m, cx.gvol, orderMap);
+                if (cx.it && c.cmd == 13) {
+                    fx.set = true; fx.cmd = 0x0C; fx.prm = (uint8_t)std::min(64, c.prm);
+                } else if (c.cmd > 0 && dst.mcmd == 0) fx = mapEffect(cx.it, c.cmd, c.prm, m, cx.gvol, orderMap);
                 bool fxEmpty = !fx.set;
                 uint8_t outFx = fx.cmd, outPrm = fx.prm;
 
@@ -439,6 +442,10 @@ bool convertPatterns(PT4Tracker& tr, ImportCtx& cx, const std::vector<int>& srcO
 // S3M import
 // =============================================================================================
 bool pt4_load_s3m(const std::string& path, PT4Tracker& tr, std::string& err) {
+    auto extSong = std::make_shared<pt4x::Song>();
+    if (!pt4x::loadModule(path, *extSong, err)) return false;
+    tr.setExtSong(std::move(extSong));
+    return true;
     std::vector<uint8_t> d;
     if (!readFile(path, d) || d.size() < 96) { err = "CANNOT READ S3M FILE"; return false; }
     if (std::memcmp(d.data() + 44, "SCRM", 4) != 0) { err = "NOT AN S3M FILE"; return false; }
@@ -601,8 +608,8 @@ struct BitReader {
     }
 };
 
-// IT214 / IT215 sample decompression (8 or 16 bit); returns samples scaled to 16 bit
-void itDecompress(const uint8_t* src, size_t srcLen, uint32_t len, bool is16, bool it215, std::vector<int16_t>& out) {
+// IT214 / IT215 sample decompression (8 or 16 bit); returns compressed bytes consumed
+size_t itDecompress(const uint8_t* src, size_t srcLen, uint32_t len, bool is16, bool it215, std::vector<int16_t>& out) {
     out.assign(len, 0);
     size_t sp = 0; uint32_t done = 0;
     const uint32_t blockMax = is16 ? 0x4000 : 0x8000;
@@ -616,6 +623,7 @@ void itDecompress(const uint8_t* src, size_t srcLen, uint32_t len, bool is16, bo
         int32_t d1 = 0, d2 = 0;
         while (n < blk) {
             if (br.pos > br.size + 4) break;
+            if (width < 1 || width > (is16 ? 17 : 9)) break;
             uint32_t value = br.read(width);
             if (!is16) {
                 if (width < 7) {
@@ -624,7 +632,7 @@ void itDecompress(const uint8_t* src, size_t srcLen, uint32_t len, bool is16, bo
                     uint32_t border = (0xFFu >> (9 - width)) - 4;
                     if (value > border && value <= border + 8) { value -= border; width = (value < (uint32_t)width) ? (int)value : (int)value + 1; continue; }
                 } else if (width == 9) {
-                    if (value & 0x100) { width = (int)((value + 1) & 0xFF); continue; }
+                    if (value & 0x100) { width = (int)(value & 0xFF) + 1; continue; }
                 } else break;
                 int32_t v;
                 if (width < 8) { int shift = 8 - width; v = (int8_t)(value << shift); v >>= shift; }
@@ -638,7 +646,7 @@ void itDecompress(const uint8_t* src, size_t srcLen, uint32_t len, bool is16, bo
                     uint32_t border = (0xFFFFu >> (17 - width)) - 8;
                     if (value > border && value <= border + 16) { value -= border; width = (value < (uint32_t)width) ? (int)value : (int)value + 1; continue; }
                 } else if (width == 17) {
-                    if (value & 0x10000) { width = (int)((value + 1) & 0xFF); continue; }
+                    if (value & 0x10000) { width = (int)(value & 0xFF) + 1; continue; }
                 } else break;
                 int32_t v;
                 if (width < 16) { int shift = 16 - width; v = (int16_t)(value << shift); v >>= shift; }
@@ -650,11 +658,16 @@ void itDecompress(const uint8_t* src, size_t srcLen, uint32_t len, bool is16, bo
         }
         done += blk;
     }
+    return sp;
 }
 
 } // namespace
 
 bool pt4_load_it(const std::string& path, PT4Tracker& tr, std::string& err) {
+    auto extSong = std::make_shared<pt4x::Song>();
+    if (!pt4x::loadModule(path, *extSong, err)) return false;
+    tr.setExtSong(std::move(extSong));
+    return true;
     std::vector<uint8_t> d;
     if (!readFile(path, d) || d.size() < 192) { err = "CANNOT READ IT FILE"; return false; }
     if (std::memcmp(d.data(), "IMPM", 4) != 0) { err = "NOT AN IT FILE (COMPRESSED / MODPLUG IT?)"; return false; }
@@ -712,7 +725,7 @@ bool pt4_load_it(const std::string& path, PT4Tracker& tr, std::string& err) {
             if (mask & 2) { if (q >= end) break; lastInst[ch] = d[q++]; }
             if (mask & 4) { if (q >= end) break; lastVol[ch] = d[q++]; }
             if (mask & 8) { if (q + 2 > end) break; lastCmd[ch] = d[q++]; lastPrm[ch] = d[q++]; }
-            if (mask & 0x11) cell.note = lastNote[ch];
+            if (mask & 0x11) cell.note = (lastNote[ch] == 253) ? 255 : lastNote[ch];
             if (mask & 0x22) cell.inst = lastInst[ch];
             if (mask & 0x44) cell.vol = lastVol[ch];
             if (mask & 0x88) { cell.cmd = lastCmd[ch]; cell.prm = lastPrm[ch]; }
@@ -737,15 +750,21 @@ bool pt4_load_it(const std::string& path, PT4Tracker& tr, std::string& err) {
         uint32_t sls = le32(h + 0x40), sle = le32(h + 0x44), ptr = le32(h + 0x48);
         if (dfp & 0x80) rs.pan = std::min(255, (dfp & 0x7F) * 4);
         if (!(sflags & 1) || len == 0 || ptr >= d.size()) continue;
-        bool is16 = (sflags & 2) != 0, comp = (sflags & 8) != 0;
+        bool is16 = (sflags & 2) != 0, stereo = (sflags & 4) != 0, comp = (sflags & 8) != 0;
         len = std::min<uint32_t>(len, 16u * 1024 * 1024);
         std::vector<int16_t> s16;
         if (comp) {
-            itDecompress(d.data() + ptr, d.size() - ptr, len, is16, (cmwt >= 0x215) && (cvt & 4), s16);
-            if (!is16) { /* decompress stores value*256 already */ }
+            bool it215 = (cvt & 4) != 0;
+            size_t used = itDecompress(d.data() + ptr, d.size() - ptr, len, is16, it215, s16);
+            if (stereo && ptr + used < d.size()) {
+                std::vector<int16_t> s16R;
+                itDecompress(d.data() + ptr + used, d.size() - (ptr + used), len, is16, it215, s16R);
+                for (uint32_t k = 0; k < len; ++k) s16[k] = (int16_t)(((int32_t)s16[k] + (int32_t)s16R[k]) / 2);
+            }
         } else {
             s16.resize(len);
-            size_t avail = (d.size() - ptr) / (is16 ? 2 : 1);
+            size_t bps = is16 ? 2 : 1;
+            size_t avail = (d.size() - ptr) / bps;
             int32_t acc = 0;
             for (uint32_t k = 0; k < len; ++k) {
                 if (k >= avail) { s16[k] = 0; continue; }
@@ -762,6 +781,25 @@ bool pt4_load_it(const std::string& path, PT4Tracker& tr, std::string& err) {
                 }
                 s16[k] = (int16_t)v;
             }
+            if (stereo && avail > len) {
+                size_t rBase = ptr + (size_t)len * bps;
+                size_t rAvail = (d.size() - rBase) / bps;
+                int32_t accR = 0;
+                for (uint32_t k = 0; k < len && k < rAvail; ++k) {
+                    int v;
+                    if (is16) {
+                        v = (int16_t)le16(d.data() + rBase + (size_t)k * 2);
+                        if (cvt & 4) { accR = (int16_t)(accR + v); v = accR; }
+                        if (!(cvt & 1)) v = (int)(uint16_t)(v) - 32768;
+                    } else {
+                        v = (int8_t)d[rBase + k];
+                        if (cvt & 4) { accR = (int8_t)(accR + v); v = accR; }
+                        if (!(cvt & 1)) v = (int)(uint8_t)(v) - 128;
+                        v *= 256;
+                    }
+                    s16[k] = (int16_t)(((int32_t)s16[k] + (int32_t)v) / 2);
+                }
+            }
         }
         rs.pcm.resize(len);
         for (uint32_t k = 0; k < len; ++k) rs.pcm[k] = (int8_t)std::clamp(((int)s16[k] + 128) >> 8, -128, 127);
@@ -772,7 +810,7 @@ bool pt4_load_it(const std::string& path, PT4Tracker& tr, std::string& err) {
     }
 
     // instruments: keyboard tables note -> (note, sample)
-    struct ItInst { bool ok = false; bool hasEnv = false; uint8_t kb[240] = {}; PT4Env env; };
+    struct ItInst { bool ok = false; bool hasEnv = false; int gbv = 128; int pan = -1; uint8_t kb[240] = {}; PT4Env env; };
     std::vector<ItInst> insts((size_t)insNum + 1);
     if (useInst) {
         for (int i = 1; i <= insNum; ++i) {
@@ -781,19 +819,42 @@ bool pt4_load_it(const std::string& path, PT4Tracker& tr, std::string& err) {
             ItInst& ii = insts[(size_t)i];
             std::memcpy(ii.kb, d.data() + off + 0x40, 240);
             ii.ok = true;
-            if (off + 0x130 + 81 <= d.size()) {
-                const uint8_t* b = d.data() + off + 0x130;
-                int np = b[1];
-                if (np > 25) np = 25;
-                if ((b[0] & 1) && np >= 1) {
+            if (cmwt >= 0x200) {
+                ii.gbv = std::clamp((int)d[off + 0x18], 0, 128);
+                int idfp = d[off + 0x19];
+                if (!(idfp & 0x80)) ii.pan = std::min(255, (idfp & 0x7F) * 4);
+                if (off + 0x130 + 81 <= d.size()) {
+                    const uint8_t* b = d.data() + off + 0x130;
+                    int np = b[1];
+                    if (np > 25) np = 25;
+                    if ((b[0] & 1) && np >= 1) {
+                        ii.hasEnv = true;
+                        ii.env.flags = (uint8_t)(1 | ((b[0] & 4) ? 2 : 0) | ((b[0] & 2) ? 4 : 0) | ((b[0] & 8) ? 8 : 0) | 16);
+                        ii.env.npts = (uint8_t)np;
+                        ii.env.lpb = b[2]; ii.env.lpe = b[3]; ii.env.sus = b[4]; ii.env.sle = b[5];
+                        ii.env.fade = (uint16_t)le16(d.data() + off + 0x14);
+                        for (int k = 0; k < np; ++k) {
+                            ii.env.value[k] = std::min<uint8_t>(64, b[6 + k * 3]);
+                            ii.env.tick[k] = (uint16_t)(b[7 + k * 3] | (b[8 + k * 3] << 8));
+                        }
+                    }
+                }
+            } else if (off + 0x1F8 + 50 <= d.size()) {
+                // Old IT 1.xx IMPI format
+                uint8_t flg = d[off + 0x11];
+                const uint8_t* nodes = d.data() + off + 0x1F8;
+                int np = 0;
+                while (np < 25 && nodes[np * 2] != 0xFF) ++np;
+                if ((flg & 1) && np >= 1) {
                     ii.hasEnv = true;
-                    ii.env.flags = (uint8_t)(1 | ((b[0] & 4) ? 2 : 0) | ((b[0] & 2) ? 4 : 0) | ((b[0] & 8) ? 8 : 0) | 16);
+                    ii.env.flags = (uint8_t)(1 | ((flg & 4) ? 2 : 0) | ((flg & 2) ? 4 : 0) | ((flg & 8) ? 8 : 0) | 16);
                     ii.env.npts = (uint8_t)np;
-                    ii.env.lpb = b[2]; ii.env.lpe = b[3]; ii.env.sus = b[4]; ii.env.sle = b[5];
-                    ii.env.fade = (uint16_t)le16(d.data() + off + 0x14);
+                    ii.env.lpb = d[off + 0x12]; ii.env.lpe = d[off + 0x13];
+                    ii.env.sus = d[off + 0x14]; ii.env.sle = d[off + 0x15];
+                    ii.env.fade = (uint16_t)le16(d.data() + off + 0x18);
                     for (int k = 0; k < np; ++k) {
-                        ii.env.value[k] = std::min<uint8_t>(64, b[6 + k * 3]);
-                        ii.env.tick[k] = (uint16_t)(b[7 + k * 3] | (b[8 + k * 3] << 8));
+                        ii.env.tick[k] = nodes[k * 2];
+                        ii.env.value[k] = std::min<uint8_t>(64, nodes[k * 2 + 1]);
                     }
                 }
             }
@@ -851,16 +912,22 @@ bool pt4_load_it(const std::string& path, PT4Tracker& tr, std::string& err) {
         int slot = kv.second;
         int smp = useInst ? kv.first.second : kv.first.first;
         if (slot < 1 || slot >= PT4_MAX_SAMPLES || smp < 1 || smp > smpNum) continue;
-        cx.slotShift[(size_t)slot] = fitSample(smps[(size_t)smp], tr.sampleAt(slot), 1.0);
-        cx.slotPan[(size_t)slot] = smps[(size_t)smp].pan;
+        double gain = 1.0;
+        int pan = smps[(size_t)smp].pan;
         if (useInst) {
             int ins = kv.first.first;
-            if (ins >= 1 && ins <= insNum && insts[(size_t)ins].hasEnv) {
-                PT4Env ev = insts[(size_t)ins].env;
-                ev.slot = (uint8_t)slot;
-                tr.addEnvelope(ev);
+            if (ins >= 1 && ins <= insNum) {
+                gain = (double)insts[(size_t)ins].gbv / 128.0;
+                if (pan < 0 && insts[(size_t)ins].pan >= 0) pan = insts[(size_t)ins].pan;
+                if (insts[(size_t)ins].hasEnv) {
+                    PT4Env ev = insts[(size_t)ins].env;
+                    ev.slot = (uint8_t)slot;
+                    tr.addEnvelope(ev);
+                }
             }
         }
+        cx.slotShift[(size_t)slot] = fitSample(smps[(size_t)smp], tr.sampleAt(slot), gain);
+        cx.slotPan[(size_t)slot] = pan;
     }
     cx.resolve = [&](int ins, int note, int& slot, int& note2) -> bool {
         int smp = 0;
@@ -871,7 +938,13 @@ bool pt4_load_it(const std::string& path, PT4Tracker& tr, std::string& err) {
         return true;
     };
 
-    std::vector<int> rawOrders(orders.begin(), orders.end());
+    std::vector<int> rawOrders;
+    for (int o : orders) {
+        if (o == 255) break;
+        if (o == 254) continue;
+        rawOrders.push_back(o);
+    }
+    if (rawOrders.empty()) rawOrders.push_back(0);
     if (!convertPatterns(tr, cx, rawOrders, err)) return false;
     tr.rebuildLibpt4Song(false);
     return true;

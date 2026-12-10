@@ -7,6 +7,9 @@
 #include <vector>
 #include <algorithm>
 #include <functional>
+#include <memory>
+
+namespace pt4x { struct Song; class Mixer; }
 
 enum PT4PlayState {
     PT4_STATE_STOPPED,
@@ -269,6 +272,13 @@ public:
     // Raw memory buffer of current loaded file (for re-opening or inspecting)
     const std::vector<uint8_t>& getLoadedBytes() const { return m_rawBytes; }
 
+    // Extended module engine integration (used for XM, S3M, IT; MOD keeps libpt4)
+    void setExtSong(std::shared_ptr<pt4x::Song> song);
+    void clearExtSong();
+    bool hasExtSong() const { return m_extSong != nullptr && m_extMixer != nullptr; }
+    std::shared_ptr<pt4x::Song> getExtSong() const { return m_extSong; }
+    std::shared_ptr<pt4x::Mixer> getExtMixer() const { return m_extMixer; }
+
 private:
     uint64_t computeHash() const;
     void copyRect(const PT4Rect& r, PT4Clip& clip) const;
@@ -313,6 +323,8 @@ private:
 
     std::vector<uint8_t> m_rawBytes;
     pt4_song* m_libpt4Song;
+    std::shared_ptr<pt4x::Song> m_extSong;
+    std::shared_ptr<pt4x::Mixer> m_extMixer;
     uint64_t m_builtHash;
     uint64_t m_savedHash;
     uint64_t m_lastHash;

@@ -46,6 +46,8 @@ set(PROTRACKER_SOURCES
     pt4_dsp_sf2.cpp
     pt4_formats.cpp
     pt4_modformats.cpp
+    pt4_xsong.cpp
+    pt4_xmixer.cpp
     pt4_resource.rc
 )
 
@@ -61,6 +63,7 @@ target_link_libraries(ProTracker41_Native PRIVATE
     shell32
     comdlg32
     ole32
+    winhttp
 )
 
 if(MSVC)

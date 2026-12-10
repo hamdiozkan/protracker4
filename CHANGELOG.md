@@ -4,6 +4,33 @@ Bu dosya, **ProTracker 4.1 Windows Edition** (Windows x64 / x86) projesinin geli
 
 ---
 
+## [4.1.18] — 2026-12-10 — Mini Player, 10-Band EQ, Ortak Playlist, Radio ve XM/S3M/IT Ses Motoru Güncellemeleri
+
+### Mini Player Modu, 10-Band Stereo Equalizer ve Ortak Playlist (`pt4_ui.*`, `pt4_audio.*`)
+- Sağ üst köşedeki tam ekran butonunun soluna **PLAYER** geçiş düğmesi eklendi; etkinleştirildiğinde uygulama kompakt Winamp tarzı Mini Player görünümüne (`420x230`, `1.25x` ölçekte `525x288`) geçirildi ve orta bölümde tıklanabilir osilatör/spektrum ekranı korundu.
+- Uygulama kapatılırken pencerenin ekran konumu ve son görünüm modu (`Tracker` veya `Player`) `pt4_window.cfg` dosyasına kaydedildi; bir sonraki açılışta aynı mod ve konumdan devam edildi.
+- Player görünümüne yandan açılır **10-band stereo Equalizer** (`60 Hz – 16 kHz`, `-12..+12 dB`, preamp ve gerçek zamanlı biquad filtreleme) ve yandan açılır **Playlist editörü** eklendi.
+- Ana ekrandaki `HELP` ve `EXIT` butonlarının altına **PLAYLIST** ve **RADIO** butonları yerleştirildi; `DATE`, `TIME`, `PLAY` sayaçları alt çizgiye hizalandı.
+- Sol tarafta açılan Playlist paneli ile diskten sıralı parça ekleme, `SEQ / REPEAT / RANDOM` çalma kipleri ve `ON/OFF` kontrolü sağlandı. Playlist listesi ve aktif parça durumu **Tracker modu ile Player modu arasında ortak** tutuldu; modlar arası geçişte liste ve çalma sırası korundu.
+
+### Radio Özelliği ve Seçenekler (`pt4_ui.cpp`, `pt4_optpages.cpp`)
+- **RADIO** modu açıldığında ModArchive ve Modland arşivlerinden karma olarak rastgele `.mod`, `.xm`, `.s3m` veya `.it` modülü indirilip doğrudan çalındı.
+- `EDIT OPTIONS` 7. sayfaya **RADIO SETUP** başlığı ve **SAVE DOWNLOADED SONGS** anahtarı eklendi; seçenek açıldığında indirilen modüller program yanındaki `RADIO` klasörüne kaydedildi.
+
+### XM, S3M ve IT Ses Motoru İyileştirmeleri (`pt4_xsong.*`, `pt4_xmixer.*`, `pt4_tracker.*`, `pt4_formats.cpp`, `pt4_modformats.cpp`)
+- Klasik `.mod` dosyaları için `libpt4` motoru olduğu gibi korunurken, `XM`, `S3M` ve `IT` formatları için 10 oktavlık (`C-0..B-9`) ve kayan nokta mikserli yeni ses/yükleme motoru (`pt4x`) entegre edildi.
+- **IT (Impulse Tracker) Düzeltmeleri:** Her örnek için `c4freq` (`c5 / 2.0`) örnekleme frekansı doğrudan oynatıcıya taşındı; yüksek `c5` değerli örneklerde (`14.8 kHz`, `44.1 kHz`, `53 kHz`) görülen oktav düşmesi ve üst nota kırpılması giderildi, pattern ekranında orijinal IT notaları (`E-4`, `G-5`, `B-5`, `E-6` vb.) birebir gösterildi.
+- IT214 ve IT215 sıkıştırmalı (`width 9/17` bit geçişleri, delta-of-delta) 8-bit/16-bit ve stereo örnekler, `IMPI` enstrüman/zarf tabloları, ping-pong döngüler, `254/255` sıra işaretleri, `Mxx`, `Vxx`, `Wxy`, `Uxy`, `Sxx`, `Xxx` efektleri ve volume sütunu panning (`128..192`) işleyişi düzeltildi.
+- **XM & S3M İyileştirmeleri:** Çoklu örnek eşlemeli XM enstrümanları, volume/panning zarfları, `ADPCM4` sıkıştırmalı örnekler, S3M `SCRM` efekt eşlemeleri, lineer/Amiga frekans kaydırma eğrileri ve kanal bazlı VU/osiloskop aktarımı kararlı hâle getirildi.
+
+### Çalma Akışı, Yumuşak Durdurma (`Soft Stop`) ve Arayüz (`pt4_audio.cpp`, `pt4_ui.cpp`)
+- `STOP` tuşuna basıldığında tüm kanalların aniden kesilmesi yerine doğal akışında (~1.8 sn) sönümlenerek durması sağlandı; osiloskop ve spektrum çubukları sesle eşzamanlı olarak sıfıra indirildi ve durma sonundaki pik artığı temizlendi.
+- Çalma sırasında `POS` rakamlarına yukarı/aşağı tıklayarak ileri-geri sarma, durdurulduğu noktadan `PLAY` ile devam etme, parça bitiminde başa sarma ve açılışta boş pattern ile başlama eklendi.
+- `PLST` penceresi sadeleştirilip Windows klasör seçici (`Browse` / `Add Path`) ile bağlandı; uzantısız Amiga sample dosyaları başlık bilgisinden otomatik tanındı.
+- `ABOUT` ekranına sürüm numarası (`VER: 4.1.18`) ve derleme tarihi/saati eklendi; `HAMDI OZKAN` imzası diğer geliştirici adlarıyla aynı gölge stiline hizalandı.
+
+---
+
 ## [4.1.17] — 2026-12-08 — VSTi/VSTfx Preset Düzeltmeleri, Format & Replay İyileştirmeleri
 
 ### VSTi / VSTfx Preset ve Durum Yönetimi (`pt4_vst.*`, `pt4_ui.cpp`)

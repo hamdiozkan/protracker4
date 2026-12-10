@@ -559,6 +559,7 @@ bool PT4OptPages::page7(int id, bool) {
     case 15: m_tr.scopeScroll(sc, false, false); return true;
     case 16: m_tr.scopeScroll(sc, true, true); return true;
     case 17: m_tr.scopeScroll(sc, false, true); return true;
+    case 18: radioSaveSongs = !radioSaveSongs; return false;
     }
     return false;
 }
@@ -739,6 +740,12 @@ void PT4OptPages::renderPage6() {
 void PT4OptPages::renderPage7() {
     static const char* sc[4] = { "Track   ", "Pattern ", "Commands", "Block   " };
     btnLabel(m_gfx, 393, 58, 64, sc[m_p7Scope]);
+    // Row 5 (y = 88..98): RADIO SETUP header
+    m_gfx.fillRect(360, 88, 279, 10, m_gfx.getPaletteColor(2));
+    m_gfx.drawTextBold(456, 90, "RADIO SETUP");
+    // Row 6 (y = 99..109): SAVE DOWNLOADED SONGS toggle
+    m_gfx.fillRect(360, 99, 279, 10, m_gfx.getPaletteColor(2));
+    m_gfx.drawAmigaButton(360, 99, 279, 11, radioSaveSongs ? "SAVE DOWNLOADED SONGS: ON " : "SAVE DOWNLOADED SONGS: OFF", radioSaveSongs);
 }
 
 void PT4OptPages::renderPage8() {

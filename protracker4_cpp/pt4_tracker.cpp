@@ -1,4 +1,6 @@
 #include "pt4_tracker.h"
+#include "pt4_xsong.h"
+#include "pt4_xmixer.h"
 #include <fstream>
 #include <iostream>
 #include <algorithm>
@@ -94,6 +96,7 @@ bool PT4Tracker::checkModified() {
 }
 
 void PT4Tracker::newSong(int channels) {
+    clearExtSong();
     if (m_libpt4Song) {
         if (m_onDetach) m_onDetach();
         pt4_close(m_libpt4Song);
@@ -510,6 +513,7 @@ bool PT4Tracker::saveModule(const std::string& filepath) {
 }
 
 bool PT4Tracker::rebuildLibpt4Song(bool patternOnly) {
+    if (hasExtSong()) return true;
     std::vector<uint8_t> bytes;
     serializeModule(bytes, patternOnly, getCurrentPattern(), true, true);
     int err = 0;
@@ -539,6 +543,108 @@ void PT4Tracker::setNumChannels(int channels) {
         m_curChannel = m_numChannels - 1;
     }
     setDigit(m_curDigit);
+}
+
+void PT4Tracker::clearExtSong() {
+    if (m_extMixer) m_extMixer->stop();
+    m_extMixer.reset();
+    m_extSong.reset();
+}
+
+void PT4Tracker::setExtSong(std::shared_ptr<pt4x::Song> song) {
+    if (m_onDetach) m_onDetach();
+    if (m_libpt4Song) {
+        pt4_close(m_libpt4Song);
+        m_libpt4Song = nullptr;
+    }
+    clearExtSong();
+    if (!song) return;
+
+    m_extSong = std::move(song);
+    m_extMixer = std::make_shared<pt4x::Mixer>();
+    m_extMixer->setSong(m_extSong);
+
+    m_songName = m_extSong->name;
+    m_info = PT4SongInfo();
+    m_numChannels = std::clamp(m_extSong->channels, 1, PT4_MAX_CHANNELS);
+    m_songLength = std::clamp(m_extSong->length, 1, PT4_MAX_ORDERS);
+    m_restartPos = std::clamp(m_extSong->restart, 0, std::max(0, m_songLength - 1));
+    std::memset(m_orders, 0, sizeof(m_orders));
+    for (int i = 0; i < m_songLength && i < PT4_MAX_ORDERS; ++i) {
+        m_orders[i] = m_extSong->order[i];
+    }
+    m_formatTag = m_extSong->format;
+    m_speed = std::clamp(m_extSong->speed, 1, 32);
+    m_tempo = std::clamp(m_extSong->bpm, 32, 255);
+
+    clearModern();
+    m_modern = true;
+    m_gvol = (uint8_t)std::clamp(m_extSong->globalVolume, 0, 64);
+
+    int np = std::clamp((int)m_extSong->patterns.size(), 1, PT4_MAX_PATTERNS);
+    m_patterns.assign(np, PT4Pattern(m_numChannels));
+    for (int p = 0; p < np && p < (int)m_extSong->patterns.size(); ++p) {
+        const pt4x::Pattern& fp = m_extSong->patterns[(size_t)p];
+        int rows = std::min(PT4_PATTERN_ROWS, fp.rows);
+        for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < m_numChannels && c < m_extSong->channels; ++c) {
+                const pt4x::Cell& fc = fp.at(r, c, m_extSong->channels);
+                PT4Cell& dst = m_patterns[p].cells[r][c];
+                dst.clear();
+                if (fc.note >= 1 && fc.note <= 120) {
+                    dst.note = (uint8_t)std::clamp((int)fc.note + 36, 1, PT4_NOTE_MAX);
+                }
+                dst.sample = (fc.instrument <= 63) ? fc.instrument : 0;
+                dst.vol = (fc.volume <= 64) ? fc.volume : 0xFF;
+                if (fc.show >= 10 && fc.show <= 35) {
+                    dst.effect = fc.show;
+                    dst.param = fc.showParam;
+                } else {
+                    dst.effect = fc.fx;
+                    dst.param = fc.param;
+                }
+            }
+        }
+    }
+
+    for (int i = 0; i < PT4_MAX_SAMPLES; ++i) m_samples[i] = PT4Sample();
+    for (int i = 0; i < (int)m_extSong->samples.size() && i + 1 < PT4_MAX_SAMPLES; ++i) {
+        const pt4x::Sample& fs = m_extSong->samples[(size_t)i];
+        PT4Sample& ds = m_samples[i + 1];
+        std::memset(ds.name, 0, sizeof(ds.name));
+        std::strncpy(ds.name, fs.name.c_str(), 22);
+        ds.volume = (uint8_t)std::clamp(fs.volume, 0, 64);
+        ds.finetune = (int8_t)std::clamp(fs.finetune / 16, -8, 7);
+        size_t len = std::min<size_t>(fs.data.size(), 131070);
+        ds.pcmData.resize(len);
+        for (size_t k = 0; k < len; ++k) {
+            ds.pcmData[k] = (int8_t)std::clamp((int)std::lround(fs.data[k] * 127.0f), -128, 127);
+        }
+        ds.length = (uint32_t)len;
+        if (fs.loop && fs.loopEnd > fs.loopStart && len > 0) {
+            uint32_t ls = (uint32_t)std::min<size_t>(std::max(0, fs.loopStart), len - 1);
+            uint32_t le = (uint32_t)std::min<size_t>(std::max(0, fs.loopEnd), len);
+            ds.loopStart = ls & ~1u;
+            ds.loopLength = std::max<uint32_t>(2, (le - ds.loopStart) & ~1u);
+        } else {
+            ds.loopStart = 0;
+            ds.loopLength = 2;
+        }
+    }
+
+    m_curOrder = 0;
+    m_curRow = 0;
+    m_curChannel = 0;
+    m_curDigit = 0;
+    m_selectedSample = 1;
+    m_playState = PT4_STATE_STOPPED;
+    m_rawBytes.clear();
+    m_blockStart = m_blockEnd = 0;
+    m_songPatternOnly = false;
+    m_builtHash = computeHash();
+    m_lastHash = m_builtHash;
+    m_savedHash = m_lastHash;
+    m_modified = false;
 }
 
 void PT4Tracker::cycleNumChannels() {

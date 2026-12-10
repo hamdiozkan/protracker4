@@ -87,12 +87,14 @@ public:
 
     // Output to Win32 GDI Device Context
     void present(HDC hdc, int destX, int destY, int destW, int destH);
+    void presentRect(HDC hdc, int destX, int destY, int destW, int destH, int srcW, int srcH);
 
     const uint32_t* getBuffer() const { return m_buffer.data(); }
     uint32_t* getBuffer() { return m_buffer.data(); }
 
 private:
     std::vector<uint32_t> m_buffer;
+    std::vector<uint32_t> m_subBuffer;
     BITMAPINFO m_bmi;
     uint32_t m_uiPalette[4];
     uint32_t m_patternBg;

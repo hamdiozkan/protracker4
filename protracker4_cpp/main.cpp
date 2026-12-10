@@ -12,6 +12,7 @@
 #include "pt4_ui.h"
 #include "pt4_vst.h"
 #include "pt4_formats.h"
+#include "pt4_xmixer.h"
 #include <algorithm>
 #include <vector>
 
@@ -38,30 +39,65 @@ struct PT4WindowState {
     uint32_t magic;
     int32_t isFullscreen;
     int32_t x, y, w, h;
+    int32_t miniMode;
+    int32_t miniX, miniY;
+    int32_t miniEqOpen, miniPlOpen;
 };
 
-static PT4WindowState g_winState = { 0x50545743U, 1, 100, 100, 1280, 720 };
+static PT4WindowState g_winState = { 0x50545743U, 1, 100, 100, 1280, 720, 0, -1, -1, 0, 0 };
+static const int PT4_MINI_BASE_W = 420;
+static const int PT4_MINI_EQ_W = 200;
+static const int PT4_MINI_PL_W = 240;
+static const int PT4_MINI_H = 230;
+static bool g_miniPlayerMode = false;
+static bool g_miniEqOpen = false;
+static bool g_miniPlOpen = false;
+static RECT g_savedPreMiniRect = { 100, 100, 1380, 820 };
+static int g_savedPreMiniFs = 0;
+static int activeMiniW() { return PT4_MINI_BASE_W + (g_miniEqOpen ? PT4_MINI_EQ_W : 0) + (g_miniPlOpen ? PT4_MINI_PL_W : 0); }
+static int activeLogicalW() { return g_miniPlayerMode ? activeMiniW() : PT4_SCREEN_WIDTH; }
+static int activeLogicalH() { return g_miniPlayerMode ? PT4_MINI_H : PT4_SCREEN_HEIGHT; }
 
 static void loadWindowState() {
     FILE* fp = fopen("pt4_window.cfg", "rb");
     if (!fp) return;
-    PT4WindowState tmp;
-    if (fread(&tmp, sizeof(tmp), 1, fp) == 1 && tmp.magic == 0x50545743U) {
-        if (tmp.w >= 320 && tmp.h >= 180) {
-            g_winState = tmp;
-        }
-    }
+    PT4WindowState tmp = g_winState;
+    size_t got = fread(&tmp, 1, sizeof(tmp), fp);
     fclose(fp);
+    if (got >= 24 && tmp.magic == 0x50545743U && tmp.w >= 320 && tmp.h >= 180) {
+        g_winState = tmp;
+    }
 }
 
 static void saveWindowState(HWND hwnd) {
-    if (hwnd && !g_winState.isFullscreen) {
-        RECT rc;
-        if (GetWindowRect(hwnd, &rc)) {
-            g_winState.x = rc.left;
-            g_winState.y = rc.top;
-            g_winState.w = rc.right - rc.left;
-            g_winState.h = rc.bottom - rc.top;
+    if (g_miniPlayerMode) {
+        g_winState.miniMode = 1;
+        g_winState.miniEqOpen = g_miniEqOpen ? 1 : 0;
+        g_winState.miniPlOpen = g_miniPlOpen ? 1 : 0;
+        if (hwnd) {
+            RECT rc;
+            if (GetWindowRect(hwnd, &rc)) {
+                g_winState.miniX = rc.left;
+                g_winState.miniY = rc.top;
+            }
+        }
+        g_winState.isFullscreen = g_savedPreMiniFs;
+        g_winState.x = g_savedPreMiniRect.left;
+        g_winState.y = g_savedPreMiniRect.top;
+        g_winState.w = std::max<int>(640, (int)(g_savedPreMiniRect.right - g_savedPreMiniRect.left));
+        g_winState.h = std::max<int>(360, (int)(g_savedPreMiniRect.bottom - g_savedPreMiniRect.top));
+    } else {
+        g_winState.miniMode = 0;
+        g_winState.miniEqOpen = g_miniEqOpen ? 1 : 0;
+        g_winState.miniPlOpen = g_miniPlOpen ? 1 : 0;
+        if (hwnd && !g_winState.isFullscreen) {
+            RECT rc;
+            if (GetWindowRect(hwnd, &rc)) {
+                g_winState.x = rc.left;
+                g_winState.y = rc.top;
+                g_winState.w = rc.right - rc.left;
+                g_winState.h = rc.bottom - rc.top;
+            }
         }
     }
     FILE* fp = fopen("pt4_window.cfg", "wb");
@@ -98,7 +134,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 int clientW = rc.right - rc.left;
                 int clientH = rc.bottom - rc.top;
 
-                g_app->graphics.present(hdc, 0, 0, clientW, clientH);
+                if (g_miniPlayerMode) {
+                    g_app->graphics.presentRect(hdc, 0, 0, clientW, clientH, activeMiniW(), PT4_MINI_H);
+                } else {
+                    g_app->graphics.present(hdc, 0, 0, clientW, clientH);
+                }
             }
             EndPaint(hwnd, &ps);
             return 0;
@@ -112,8 +152,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 int clientW = rc.right - rc.left;
                 int clientH = rc.bottom - rc.top;
                 if (clientW > 0 && clientH > 0) {
-                    int x = (LOWORD(lParam) * PT4_SCREEN_WIDTH) / clientW;
-                    int y = (HIWORD(lParam) * PT4_SCREEN_HEIGHT) / clientH;
+                    int x = (LOWORD(lParam) * activeLogicalW()) / clientW;
+                    int y = (HIWORD(lParam) * activeLogicalH()) / clientH;
                     g_app->ui->onMouseDown(x, y, false);
                     InvalidateRect(hwnd, NULL, FALSE);
                 }
@@ -129,8 +169,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 int clientW = rc.right - rc.left;
                 int clientH = rc.bottom - rc.top;
                 if (clientW > 0 && clientH > 0) {
-                    int x = (LOWORD(lParam) * PT4_SCREEN_WIDTH) / clientW;
-                    int y = (HIWORD(lParam) * PT4_SCREEN_HEIGHT) / clientH;
+                    int x = (LOWORD(lParam) * activeLogicalW()) / clientW;
+                    int y = (HIWORD(lParam) * activeLogicalH()) / clientH;
                     g_app->ui->onMouseUp(x, y, false);
                     InvalidateRect(hwnd, NULL, FALSE);
                 }
@@ -145,8 +185,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 int clientW = rc.right - rc.left;
                 int clientH = rc.bottom - rc.top;
                 if (clientW > 0 && clientH > 0) {
-                    int x = (LOWORD(lParam) * PT4_SCREEN_WIDTH) / clientW;
-                    int y = (HIWORD(lParam) * PT4_SCREEN_HEIGHT) / clientH;
+                    int x = (LOWORD(lParam) * activeLogicalW()) / clientW;
+                    int y = (HIWORD(lParam) * activeLogicalH()) / clientH;
                     g_app->ui->onMouseDown(x, y, true);
                     InvalidateRect(hwnd, NULL, FALSE);
                 }
@@ -161,8 +201,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 int clientW = rc.right - rc.left;
                 int clientH = rc.bottom - rc.top;
                 if (clientW > 0 && clientH > 0) {
-                    int x = (LOWORD(lParam) * PT4_SCREEN_WIDTH) / clientW;
-                    int y = (HIWORD(lParam) * PT4_SCREEN_HEIGHT) / clientH;
+                    int x = (LOWORD(lParam) * activeLogicalW()) / clientW;
+                    int y = (HIWORD(lParam) * activeLogicalH()) / clientH;
                     g_app->ui->onMouseUp(x, y, true);
                     InvalidateRect(hwnd, NULL, FALSE);
                 }
@@ -177,8 +217,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 int clientW = rc.right - rc.left;
                 int clientH = rc.bottom - rc.top;
                 if (clientW > 0 && clientH > 0) {
-                    int x = (LOWORD(lParam) * PT4_SCREEN_WIDTH) / clientW;
-                    int y = (HIWORD(lParam) * PT4_SCREEN_HEIGHT) / clientH;
+                    int x = (LOWORD(lParam) * activeLogicalW()) / clientW;
+                    int y = (HIWORD(lParam) * activeLogicalH()) / clientH;
                     g_app->ui->onMouseMove(x, y);
                     if (wParam & (MK_LBUTTON | MK_RBUTTON)) {
                         InvalidateRect(hwnd, NULL, FALSE);
@@ -199,8 +239,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 GetClientRect(hwnd, &rc);
                 int clientW = rc.right - rc.left;
                 int clientH = rc.bottom - rc.top;
-                int x = (clientW > 0) ? (pt.x * PT4_SCREEN_WIDTH) / clientW : -1;
-                int y = (clientH > 0) ? (pt.y * PT4_SCREEN_HEIGHT) / clientH : -1;
+                int x = (clientW > 0) ? (pt.x * activeLogicalW()) / clientW : -1;
+                int y = (clientH > 0) ? (pt.y * activeLogicalH()) / clientH : -1;
                 g_app->ui->onMouseWheel(delta, x, y);
                 InvalidateRect(hwnd, NULL, FALSE);
             }
@@ -287,6 +327,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         case WM_APP + 1: {
+            if (g_miniPlayerMode) return 0;
             g_winState.isFullscreen = g_winState.isFullscreen ? 0 : 1;
             if (g_winState.isFullscreen) {
                 RECT rc;
@@ -303,6 +344,63 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             } else {
                 SetWindowLongA(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
                 SetWindowPos(hwnd, HWND_NOTOPMOST, g_winState.x, g_winState.y, g_winState.w, g_winState.h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            }
+            saveWindowState(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+
+        case WM_APP + 4: { // Toggle/Resize Mini Player Mode (wParam: 1 = enter/update, 0 = exit; lParam: bit0=eq, bit1=pl)
+            bool wantMini = (wParam != 0);
+            bool wasMini = g_miniPlayerMode;
+            if (wantMini) {
+                g_miniEqOpen = (lParam & 1) != 0;
+                g_miniPlOpen = (lParam & 2) != 0;
+                if (!wasMini) {
+                    g_savedPreMiniFs = g_winState.isFullscreen;
+                    if (!g_winState.isFullscreen) GetWindowRect(hwnd, &g_savedPreMiniRect);
+                    g_miniPlayerMode = true;
+                }
+                DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE;
+                RECT adj = { 0, 0, (activeMiniW() * 5) / 4, (PT4_MINI_H * 5) / 4 };
+                AdjustWindowRect(&adj, style, FALSE);
+                int mw = adj.right - adj.left;
+                int mh = adj.bottom - adj.top;
+                int sw = GetSystemMetrics(SM_CXSCREEN);
+                int sh = GetSystemMetrics(SM_CYSCREEN);
+                int px, py;
+                if (wasMini) {
+                    RECT curRc;
+                    GetWindowRect(hwnd, &curRc);
+                    px = curRc.left; py = curRc.top;
+                } else if (g_winState.miniX >= 0 && g_winState.miniY >= 0 && g_winState.miniX < sw - 80 && g_winState.miniY < sh - 80) {
+                    px = g_winState.miniX; py = g_winState.miniY;
+                } else {
+                    px = std::max(20, sw - mw - 40);
+                    py = 40;
+                }
+                SetWindowLongA(hwnd, GWL_STYLE, style);
+                SetWindowPos(hwnd, HWND_TOP, px, py, mw, mh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            } else {
+                if (!wasMini) return 0;
+                RECT curRc;
+                if (GetWindowRect(hwnd, &curRc)) {
+                    g_winState.miniX = curRc.left;
+                    g_winState.miniY = curRc.top;
+                }
+                g_miniPlayerMode = false;
+                g_winState.isFullscreen = g_savedPreMiniFs;
+                if (g_savedPreMiniFs) {
+                    int sw = GetSystemMetrics(SM_CXSCREEN);
+                    int sh = GetSystemMetrics(SM_CYSCREEN);
+                    SetWindowLongA(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+                    SetWindowPos(hwnd, HWND_TOP, 0, 0, sw, sh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+                } else {
+                    SetWindowLongA(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+                    int w = std::max<int>(640, (int)(g_savedPreMiniRect.right - g_savedPreMiniRect.left));
+                    int h = std::max<int>(360, (int)(g_savedPreMiniRect.bottom - g_savedPreMiniRect.top));
+                    SetWindowPos(hwnd, HWND_NOTOPMOST, g_savedPreMiniRect.left, g_savedPreMiniRect.top, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+                }
             }
             saveWindowState(hwnd);
             InvalidateRect(hwnd, NULL, FALSE);
@@ -421,7 +519,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                         else if (le == ".it") lok = pt4_load_it(lp, app.tracker, lerr);
                         else if (le == ".mid") { const char* sf = getenv("PT4_SF2"); lok = pt4_load_midi(lp, app.tracker, sf ? sf : "", lerr); }
                         else lok = app.tracker.loadModule(arg);
-                        if (lok) app.audio.setSong(app.tracker.getLibpt4Song());
+                        if (lok) {
+                            if (app.tracker.hasExtSong()) app.audio.setExtMixer(app.tracker.getExtMixer());
+                            else app.audio.setSong(app.tracker.getLibpt4Song());
+                        }
                     } else if (c == "sleep") {
                         Sleep((DWORD)atoi(arg));
                     } else if (c == "sample") {   // select sample slot
@@ -466,7 +567,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                         int k = atoi(arg); if (k <= 0) k = 1;
                         for (int i = 0; i < k; ++i) ui.update();
                     } else if (c == "play") {
-                        app.audio.setSong(app.tracker.getLibpt4Song());
+                        if (app.tracker.hasExtSong()) {
+                            app.audio.setExtMixer(app.tracker.getExtMixer());
+                            app.tracker.getExtMixer()->playSong(0, 0);
+                        } else {
+                            app.audio.setSong(app.tracker.getLibpt4Song());
+                        }
                         app.audio.play();
                         app.tracker.playSong();
                     } else if (c == "stop") {
@@ -484,14 +590,18 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                     } else if (c == "peak") {
                         // offline render of the first seconds through the VST host; logs the peak per half second
                         pt4_song* sg = app.tracker.getLibpt4Song();
+                        auto extMx = app.tracker.getExtMixer();
+                        if (extMx && !extMx->playing()) extMx->playSong(0, 0);
                         std::vector<int16_t> buf(2 * 4096);
                         FILE* lf = fopen("vstlog.txt", "ab");
                         int secs = atoi(arg); if (secs <= 0) secs = 2;
-                        bool useV = PT4Vst::get().active();
+                        bool useV = !extMx && PT4Vst::get().active();
                         if (lf) fprintf(lf, "peak test active=%d err=%s\n", useV, PT4Vst::get().lastError().c_str());
                         int total = 0, nextRep = 0; int pk = 0;
                         while (total < secs * 48000) {
-                            size_t got = useV ? PT4Vst::get().render(sg, buf.data(), 4096, 48000) : pt4_render_s16(sg, buf.data(), 4096, 48000);
+                            size_t got = 0;
+                            if (extMx) { extMx->render(buf.data(), 4096, 48000); got = 4096; }
+                            else got = useV ? PT4Vst::get().render(sg, buf.data(), 4096, 48000) : pt4_render_s16(sg, buf.data(), 4096, 48000);
                             for (size_t i = 0; i < got * 2; ++i) pk = std::max(pk, (int)abs(buf[i]));
                             total += (int)got;
                             if (got == 0) break;
@@ -541,13 +651,35 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     // Restore last saved window mode & size (default: Fullscreen Borderless)
     loadWindowState();
+    g_savedPreMiniFs = g_winState.isFullscreen;
+    g_savedPreMiniRect = { g_winState.x, g_winState.y, g_winState.x + g_winState.w, g_winState.y + g_winState.h };
     int screenW = GetSystemMetrics(SM_CXSCREEN);
     int screenH = GetSystemMetrics(SM_CYSCREEN);
-    DWORD winStyle = g_winState.isFullscreen ? (WS_POPUP | WS_VISIBLE) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
-    int winX = g_winState.isFullscreen ? 0 : g_winState.x;
-    int winY = g_winState.isFullscreen ? 0 : g_winState.y;
-    int winW = g_winState.isFullscreen ? screenW : g_winState.w;
-    int winH = g_winState.isFullscreen ? screenH : g_winState.h;
+    DWORD winStyle;
+    int winX, winY, winW, winH;
+    if (g_winState.miniMode) {
+        g_miniPlayerMode = true;
+        g_miniEqOpen = (g_winState.miniEqOpen != 0);
+        g_miniPlOpen = (g_winState.miniPlOpen != 0);
+        ui.setMiniPlayerState(true, g_miniEqOpen, g_miniPlOpen);
+        winStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE;
+        RECT adj = { 0, 0, (activeMiniW() * 5) / 4, (PT4_MINI_H * 5) / 4 };
+        AdjustWindowRect(&adj, winStyle, FALSE);
+        winW = adj.right - adj.left;
+        winH = adj.bottom - adj.top;
+        if (g_winState.miniX >= 0 && g_winState.miniY >= 0 && g_winState.miniX < screenW - 80 && g_winState.miniY < screenH - 80) {
+            winX = g_winState.miniX; winY = g_winState.miniY;
+        } else {
+            winX = std::max(20, screenW - winW - 40);
+            winY = 40;
+        }
+    } else {
+        winStyle = g_winState.isFullscreen ? (WS_POPUP | WS_VISIBLE) : (WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+        winX = g_winState.isFullscreen ? 0 : g_winState.x;
+        winY = g_winState.isFullscreen ? 0 : g_winState.y;
+        winW = g_winState.isFullscreen ? screenW : g_winState.w;
+        winH = g_winState.isFullscreen ? screenH : g_winState.h;
+    }
 
     HWND hwnd = CreateWindowExA(
         WS_EX_APPWINDOW | WS_EX_ACCEPTFILES,
@@ -581,24 +713,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         else if (cext == ".it") cok = pt4_load_it(cmd, app.tracker, cerr_);
         else cok = app.tracker.loadModule(cmd);
         if (cok) {
-            app.audio.setSong(app.tracker.getLibpt4Song());
+            if (app.tracker.hasExtSong()) {
+                app.audio.setExtMixer(app.tracker.getExtMixer());
+                app.tracker.getExtMixer()->playSong(0, 0);
+            } else {
+                app.audio.setSong(app.tracker.getLibpt4Song());
+            }
             app.audio.play();
             app.tracker.playSong();
             app.ui->setStatusMessage("LOADED: " + cmd);
-        }
-    } else {
-        // Look for test module
-        const char* testPaths[] = {
-            "protracker4-main/libpt4/testdata/plain_mk.mod",
-            "protracker4-main/libpt4/testdata/dyn_loop.mod",
-            "protracker4-main/libpt4/testdata/mkk_70pat.mod"
-        };
-        for (const char* p : testPaths) {
-            if (app.tracker.loadModule(p)) {
-                app.audio.setSong(app.tracker.getLibpt4Song());
-                app.ui->setStatusMessage(std::string("READY - LOADED ") + p);
-                break;
-            }
         }
     }
 

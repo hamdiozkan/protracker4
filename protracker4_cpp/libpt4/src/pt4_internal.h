@@ -176,6 +176,7 @@ struct pt4_song {
     int      opt_frac0;
     int      opt_stereo, opt_interp, opt_dyn_mixer, opt_notes_ext, opt_master, opt_row0, opt_latch, opt_tempo;
     int      loop;
+    int      freeze_seq;
     int      mute[PT4_MAXCH];
     unsigned rate;
     int      dry;            /* no voices (length scan / seek) */

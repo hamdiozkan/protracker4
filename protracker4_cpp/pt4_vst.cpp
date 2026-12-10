@@ -1089,5 +1089,5 @@ size_t PT4Vst::render(pt4_song* song, int16_t* out, size_t frames, unsigned rate
         out[i * 2] = (int16_t)std::lrintf(l * 32767.f);
         out[i * 2 + 1] = (int16_t)std::lrintf(r * 32767.f);
     }
-    return frames;
+    return got;
 }

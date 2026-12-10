@@ -119,25 +119,29 @@ size_t pt4__render(pt4_song *s, int32_t *lr, int8_t **pairs, size_t frames, unsi
     while (done < frames) {
         uint32_t n;
         if (st->tick_left == 0) {
-            if (st->ended) {
-                if (!s->loop) break;
-                if (!st->playing) {
-                    unsigned r = s->rate;
-                    restart(s);
-                    s->rate = r;
-                } else {
-                    memset(st->visited, 0, sizeof(st->visited));
-                    st->visited[st->songpos & 0x7f] = 1;
-                    st->ended = 0;
+            if (s->freeze_seq) {
+                st->tick_left = (uint32_t)(frames - done);
+            } else {
+                if (st->ended) {
+                    if (!s->loop) break;
+                    if (!st->playing) {
+                        unsigned r = s->rate;
+                        restart(s);
+                        s->rate = r;
+                    } else {
+                        memset(st->visited, 0, sizeof(st->visited));
+                        st->visited[st->songpos & 0x7f] = 1;
+                        st->ended = 0;
+                    }
                 }
+                s->ev_frame = (uint32_t)done;
+                st->tick_left = do_tick(s, 1);
+                if (!st->playing && !s->loop) {   /* F00 */
+                    st->tick_left = 0;
+                    break;
+                }
+                if (st->tick_left == 0) continue;
             }
-            s->ev_frame = (uint32_t)done;
-            st->tick_left = do_tick(s, 1);
-            if (!st->playing && !s->loop) {   /* F00 */
-                st->tick_left = 0;
-                break;
-            }
-            if (st->tick_left == 0) continue;
         }
         n = st->tick_left;
         if (n > frames - done) n = (uint32_t)(frames - done);
@@ -296,6 +300,7 @@ int pt4_is_xnote(const pt4_song *s) { return s ? s->xnote : 0; }
 int pt4_period_to_xnote(int period) { return pt4__period_to_xnote(period); }
 int pt4_xnote_period(int note, int finetune) { return (int)pt4__xnote_period(note, finetune & 15); }
 void pt4_set_loop(pt4_song *s, int on) { if (s) s->loop = on ? 1 : 0; }
+void pt4_set_freeze_seq(pt4_song *s, int on) { if (s) s->freeze_seq = on ? 1 : 0; }
 
 void pt4_mute(pt4_song *s, int chan, int on)
 {

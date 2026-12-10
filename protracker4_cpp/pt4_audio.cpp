@@ -1,5 +1,6 @@
 #include "pt4_audio.h"
 #include "pt4_vst.h"
+#include "pt4_xmixer.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -113,15 +114,21 @@ void PT4Audio::setSong(pt4_song* song) { setSongAt(song, -1, 0, 6, 125); }
 
 // order < 0: restart at the beginning (bit exact seek), else jump to order/row (live edit rebuilds)
 void PT4Audio::setSongAt(pt4_song* song, int order, int row, int speed, int tempo) {
+    m_softStopping.store(false);
+    m_softStopGain = 1.0f;
     std::lock_guard<std::mutex> lock(m_mutex);
     m_song = song;
+    m_extMixer.reset();
     m_samplesPlayed = 0;
     m_elapsedSeconds.store(0);
+    m_songFinished.store(false);
     if (m_song) {
+        pt4_set_freeze_seq(m_song, 0);
         pt4_set_rate(m_song, PT4_AUDIO_SAMPLE_RATE);
         pt4_set_option(m_song, PT4_OPT_MASTER_VOL, 64); // master volume is applied to the final mix (fillBuffer)
         for (int c = 0; c < PT4_MAX_CHANNELS; ++c) if (m_muted[c]) pt4_mute(m_song, c, 1);
         pt4_set_option(m_song, PT4_OPT_STEREO, m_stereoQuarters);
+        pt4_set_loop(m_song, m_songLoop.load() ? 1 : 0);
         if (order < 0) pt4_seek_ms(m_song, 0);
         else pt4_jump(m_song, order, row, speed, tempo);
         int ord = 0, row = 0;
@@ -131,7 +138,41 @@ void PT4Audio::setSongAt(pt4_song* song, int order, int row, int speed, int temp
     }
 }
 
+void PT4Audio::setExtMixer(std::shared_ptr<pt4x::Mixer> mixer) {
+    m_softStopping.store(false);
+    m_softStopGain = 1.0f;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_extMixer = std::move(mixer);
+    if (m_extMixer) {
+        m_song = nullptr;
+        for (int c = 0; c < PT4_MAX_CHANNELS; ++c) {
+            if (m_extMixer->isChannelMuted(c) != m_muted[c]) m_extMixer->toggleMuteChannel(c);
+        }
+        m_curOrder.store(m_extMixer->orderIndex());
+        m_curRow.store(m_extMixer->row());
+    }
+    m_samplesPlayed = 0;
+    m_elapsedSeconds.store(0);
+    m_songFinished.store(false);
+}
+
+void PT4Audio::setSongLoop(bool loop) {
+    m_songLoop.store(loop);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_song) pt4_set_loop(m_song, loop ? 1 : 0);
+}
+
 void PT4Audio::play() {
+    m_softStopping.store(false);
+    m_softStopGain = 1.0f;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_song) pt4_set_freeze_seq(m_song, 0);
+        if (m_extMixer && !m_extMixer->playing()) {
+            m_extMixer->playSong(m_curOrder.load(), m_curRow.load());
+        }
+    }
+    m_songFinished.store(false);
     m_playing.store(true);
 }
 
@@ -139,13 +180,50 @@ void PT4Audio::pause() {
     m_playing.store(false);
 }
 
+void PT4Audio::softStop() {
+    if (!m_playing.load()) {
+        stop();
+        return;
+    }
+    m_playing.store(false);
+    stopPreview();
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_song) pt4_set_freeze_seq(m_song, 1);
+    }
+    m_softStopGain = 1.0f;
+    m_softStopping.store(true);
+}
+
+void PT4Audio::jumpTo(int order, int row, int speed, int tempo) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_extMixer) {
+        m_extMixer->playSong(order, row);
+        m_curOrder.store(order);
+        m_curRow.store(row);
+    } else if (m_song) {
+        pt4_jump(m_song, order, row, speed, tempo);
+        int ord = 0, r = 0;
+        pt4_position(m_song, &ord, &r);
+        m_curOrder.store(ord);
+        m_curRow.store(r);
+    }
+}
+
 void PT4Audio::stop() {
+    m_softStopping.store(false);
+    m_softStopGain = 1.0f;
     m_playing.store(false);
     stopPreview();
     m_samplesPlayed = 0;
     m_elapsedSeconds.store(0);
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_song) {
+    if (m_extMixer) {
+        m_extMixer->stop();
+        m_curOrder.store(0);
+        m_curRow.store(0);
+    } else if (m_song) {
+        pt4_set_freeze_seq(m_song, 0);
         pt4_seek_ms(m_song, 0);
         int ord = 0, row = 0;
         pt4_position(m_song, &ord, &row);
@@ -200,12 +278,63 @@ void PT4Audio::setStereoQuarters(int q) {
     if (m_song) pt4_set_option(m_song, PT4_OPT_STEREO, m_stereoQuarters);
 }
 
+void PT4Audio::updateEqCoeffs(int band) {
+    static const float freqs[10] = { 60.0f, 170.0f, 310.0f, 600.0f, 1000.0f, 3000.0f, 6000.0f, 12000.0f, 14000.0f, 16000.0f };
+    if (band < 0 || band >= EQ_BANDS) return;
+    float A = std::pow(10.0f, m_eqDb[band] / 40.0f);
+    float w0 = 2.0f * 3.14159265f * freqs[band] / (float)PT4_AUDIO_SAMPLE_RATE;
+    float sn = std::sin(w0), cs = std::cos(w0);
+    float alpha = sn / (2.0f * 1.4f);
+    float b0 = 1.0f + alpha * A;
+    float b1 = -2.0f * cs;
+    float b2 = 1.0f - alpha * A;
+    float a0 = 1.0f + alpha / A;
+    float a1 = -2.0f * cs;
+    float a2 = 1.0f - alpha / A;
+    m_eq[band].b0 = b0 / a0;
+    m_eq[band].b1 = b1 / a0;
+    m_eq[band].b2 = b2 / a0;
+    m_eq[band].a1 = a1 / a0;
+    m_eq[band].a2 = a2 / a0;
+}
+
+void PT4Audio::setEqEnabled(bool en) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_eqEnabled = en;
+    for (int b = 0; b < EQ_BANDS; ++b) updateEqCoeffs(b);
+}
+
+void PT4Audio::setEqBand(int band, float db) {
+    if (band < 0 || band >= EQ_BANDS) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_eqDb[band] = std::clamp(db, -12.0f, 12.0f);
+    updateEqCoeffs(band);
+}
+
+void PT4Audio::setEqPreamp(float db) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_eqPreampDb = std::clamp(db, -12.0f, 12.0f);
+}
+
+void PT4Audio::resetEq() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_eqPreampDb = 0.0f;
+    for (int b = 0; b < EQ_BANDS; ++b) {
+        m_eqDb[b] = 0.0f;
+        m_eq[b] = EqBiquad();
+        updateEqCoeffs(b);
+    }
+}
+
 void PT4Audio::muteChannel(int chan, bool mute) {
     if (chan >= 0 && chan < PT4_MAX_CHANNELS) {
         m_muted[chan] = mute;
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_song) {
             pt4_mute(m_song, chan, mute ? 1 : 0);
+        }
+        if (m_extMixer && m_extMixer->isChannelMuted(chan) != mute) {
+            m_extMixer->toggleMuteChannel(chan);
         }
     }
 }
@@ -286,26 +415,107 @@ void PT4Audio::fillBuffer(WAVEHDR* hdr) {
     int16_t* out = (int16_t*)hdr->lpData;
     size_t frames = PT4_AUDIO_BUFFER_FRAMES;
 
-    bool songActive = m_playing.load() && (m_song != nullptr);
+    bool softStopping = m_softStopping.load();
+    bool softStopJustEnded = false;
+    bool songActive = (m_playing.load() || softStopping) && (m_song != nullptr || m_extMixer != nullptr);
 
     if (songActive) {
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_extMixer) {
+            m_extMixer->render(out, (int)frames, PT4_AUDIO_SAMPLE_RATE);
+            if (softStopping) {
+                const float decay = 0.999945f;
+                for (size_t f = 0; f < frames; ++f) {
+                    out[f * 2] = (int16_t)std::lrintf((float)out[f * 2] * m_softStopGain);
+                    out[f * 2 + 1] = (int16_t)std::lrintf((float)out[f * 2 + 1] * m_softStopGain);
+                    m_softStopGain *= decay;
+                }
+                if (m_softStopGain < 0.002f) {
+                    softStopJustEnded = true;
+                    m_softStopping.store(false);
+                    m_softStopGain = 1.0f;
+                    m_extMixer->stop();
+                    std::memset(out, 0, frames * 2 * sizeof(int16_t));
+                    std::memset(m_scopeBuffers, 0, sizeof(m_scopeBuffers));
+                    std::memset(m_stereoScopeL, 0, sizeof(m_stereoScopeL));
+                    std::memset(m_stereoScopeR, 0, sizeof(m_stereoScopeR));
+                    for (int c = 0; c < PT4_MAX_CHANNELS; ++c) { m_chanLevels[c] = 0.0f; m_vuPeaks[c] = 0.0f; }
+                    for (int b = 0; b < PT4_SPECTRUM_BANDS; ++b) { m_spectrumBands[b] = 0.0f; m_spectrumPeaks[b] = 0.0f; }
+                }
+            } else {
+                m_samplesPlayed += frames;
+                m_elapsedSeconds.store((uint32_t)(m_samplesPlayed / PT4_AUDIO_SAMPLE_RATE));
+                m_curOrder.store(m_extMixer->orderIndex());
+                m_curRow.store(m_extMixer->row());
+            }
+            if (!softStopJustEnded) {
+                float lvls[PT4_MAX_CHANNELS] = {};
+                m_extMixer->meters(lvls, PT4_MAX_CHANNELS);
+                for (int c = 0; c < PT4_MAX_CHANNELS; ++c) {
+                    float target = m_muted[c] ? 0.0f : std::min(1.0f, lvls[c] * 1.15f);
+                    if (softStopping) target *= m_softStopGain;
+                    if (target >= m_chanLevels[c]) m_chanLevels[c] = target;
+                    else { m_chanLevels[c] *= 0.91f; if (m_chanLevels[c] < 0.01f) m_chanLevels[c] = 0.0f; }
+                }
+                auto sc = m_extMixer->scopes();
+                for (int c = 0; c < PT4_MAX_CHANNELS; ++c) {
+                    const auto& tr = sc.track[c];
+                    int n = (int)tr.size();
+                    int off = std::max(0, n - PT4_SCOPE_BUFFER_SIZE);
+                    int cnt = std::min(PT4_SCOPE_BUFFER_SIZE, n - off);
+                    for (int i = 0; i < PT4_SCOPE_BUFFER_SIZE - cnt; ++i) m_scopeBuffers[c][i] = 0;
+                    for (int i = 0; i < cnt; ++i) {
+                        float v = tr[off + i] * 32767.0f * (softStopping ? m_softStopGain : 1.0f);
+                        m_scopeBuffers[c][PT4_SCOPE_BUFFER_SIZE - cnt + i] = (int16_t)std::clamp((int)std::lrintf(v), -32768, 32767);
+                    }
+                }
+            }
+        } else {
         size_t rendered = PT4Vst::get().active() ? PT4Vst::get().render(m_song, out, frames, PT4_AUDIO_SAMPLE_RATE)
                                                     : pt4_render_s16(m_song, out, frames, PT4_AUDIO_SAMPLE_RATE);
-        if (rendered < frames) {
-            std::memset(out + rendered * 2, 0, (frames - rendered) * 2 * sizeof(int16_t));
+        if (softStopping) {
+            const float decay = 0.999945f; // smooth ~1.8s natural tail decay
+            for (size_t f = 0; f < rendered; ++f) {
+                out[f * 2] = (int16_t)std::lrintf((float)out[f * 2] * m_softStopGain);
+                out[f * 2 + 1] = (int16_t)std::lrintf((float)out[f * 2 + 1] * m_softStopGain);
+                m_softStopGain *= decay;
+            }
+            if (rendered < frames) {
+                std::memset(out + rendered * 2, 0, (frames - rendered) * 2 * sizeof(int16_t));
+            }
+            if (m_softStopGain < 0.002f || rendered == 0) {
+                softStopJustEnded = true;
+                m_softStopping.store(false);
+                m_softStopGain = 1.0f;
+                pt4_set_freeze_seq(m_song, 0);
+                std::memset(out, 0, frames * 2 * sizeof(int16_t));
+                std::memset(m_scopeBuffers, 0, sizeof(m_scopeBuffers));
+                std::memset(m_stereoScopeL, 0, sizeof(m_stereoScopeL));
+                std::memset(m_stereoScopeR, 0, sizeof(m_stereoScopeR));
+                for (int c = 0; c < PT4_MAX_CHANNELS; ++c) { m_chanLevels[c] = 0.0f; m_vuPeaks[c] = 0.0f; }
+                for (int b = 0; b < PT4_SPECTRUM_BANDS; ++b) { m_spectrumBands[b] = 0.0f; m_spectrumPeaks[b] = 0.0f; }
+            }
+        } else {
+            if (rendered < frames) {
+                std::memset(out + rendered * 2, 0, (frames - rendered) * 2 * sizeof(int16_t));
+                if (!m_songLoop.load() || rendered == 0) {
+                    m_playing.store(false);
+                    m_songFinished.store(true);
+                }
+            }
+
+            m_samplesPlayed += rendered;
+            m_elapsedSeconds.store((uint32_t)(m_samplesPlayed / PT4_AUDIO_SAMPLE_RATE));
+
+            int ord = 0, row = 0;
+            pt4_position(m_song, &ord, &row);
+            m_curOrder.store(ord);
+            m_curRow.store(row);
         }
-
-        m_samplesPlayed += rendered;
-        m_elapsedSeconds.store((uint32_t)(m_samplesPlayed / PT4_AUDIO_SAMPLE_RATE));
-
-        int ord = 0, row = 0;
-        pt4_position(m_song, &ord, &row);
-        m_curOrder.store(ord);
-        m_curRow.store(row);
 
         int numChans = pt4_channels(m_song);
 
+        if (!softStopJustEnded) {
         // Calibrated per-channel VU meters with sample-accurate trigger + peak tracking
         for (int c = 0; c < numChans && c < PT4_MAX_CHANNELS; ++c) {
             if (m_muted[c]) {
@@ -326,6 +536,7 @@ void PT4Audio::fillBuffer(WAVEHDR* hdr) {
                 float hv = std::min(1.0f, ((float)holdVol / 64.0f) * 0.65f);
                 if (hv > target) target = hv;
             }
+            if (softStopping) target *= m_softStopGain;
 
             if (target >= m_chanLevels[c]) {
                 m_chanLevels[c] = target;
@@ -338,6 +549,11 @@ void PT4Audio::fillBuffer(WAVEHDR* hdr) {
         // Fill sample-accurate per-channel oscilloscope buffers (up to 32 channels)
         for (int c = 0; c < PT4_MAX_CHANNELS && c < numChans; ++c) {
             pt4_channel_scope(m_song, c, m_scopeBuffers[c], PT4_SCOPE_BUFFER_SIZE);
+            if (softStopping) {
+                for (int i = 0; i < PT4_SCOPE_BUFFER_SIZE; ++i) {
+                    m_scopeBuffers[c][i] = (int16_t)std::lrintf((float)m_scopeBuffers[c][i] * m_softStopGain);
+                }
+            }
         }
         // channels driven by SF2 / Synth / VSTi (e.g. imported MIDI): libpt4's own voices are silent,
         // so add the plugin output of that channel to its scope and level meter
@@ -352,9 +568,12 @@ void PT4Audio::fillBuffer(WAVEHDR* hdr) {
                     m_scopeBuffers[c][PT4_SCOPE_BUFFER_SIZE - n + i] = (int16_t)std::clamp(v, -32768, 32767);
                 }
                 float t = std::min(1.0f, std::pow(lvl, 0.6f) * 1.25f);
+                if (softStopping) t *= m_softStopGain;
                 if (t > m_chanLevels[c]) m_chanLevels[c] = t;
             }
         }
+        } // !softStopJustEnded
+        } // !m_extMixer
     } else {
         std::memset(out, 0, frames * 2 * sizeof(int16_t));
     }
@@ -390,6 +609,30 @@ void PT4Audio::fillBuffer(WAVEHDR* hdr) {
 
                 m_previewFracPos += m_previewStep;
             }
+        }
+    }
+
+    // 10-Band Peaking Equalizer (Winamp-style classic frequencies)
+    if (m_eqEnabled) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        float preamp = std::pow(10.0f, m_eqPreampDb / 20.0f);
+        for (size_t f = 0; f < frames; ++f) {
+            float L = (float)out[f * 2] * preamp;
+            float R = (float)out[f * 2 + 1] * preamp;
+            for (int b = 0; b < EQ_BANDS; ++b) {
+                EqBiquad& q = m_eq[b];
+                if (std::fabs(m_eqDb[b]) < 0.05f) continue;
+                float yL = q.b0 * L + q.z1L;
+                q.z1L = q.b1 * L - q.a1 * yL + q.z2L;
+                q.z2L = q.b2 * L - q.a2 * yL;
+                L = yL;
+                float yR = q.b0 * R + q.z1R;
+                q.z1R = q.b1 * R - q.a1 * yR + q.z2R;
+                q.z2R = q.b2 * R - q.a2 * yR;
+                R = yR;
+            }
+            out[f * 2] = (int16_t)std::clamp((int)std::lrintf(L), -32768, 32767);
+            out[f * 2 + 1] = (int16_t)std::clamp((int)std::lrintf(R), -32768, 32767);
         }
     }
 

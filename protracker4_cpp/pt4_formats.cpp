@@ -1,6 +1,7 @@
-// Multi-format support: MIDI (.mid), FastTracker II (.xm), ProTracker Extended (.xmod),
+// Multi-format support: MIDI (.mid), XM (.xm), ProTracker Extended (.xmod),
 // and auto-baking of SF2 / Synth / VSTi instruments into 8-bit PCM for classic .mod / .xm export.
 #include "pt4_formats.h"
+#include "pt4_xsong.h"
 #include "pt4_vst.h"
 #include "pt4_dsp.h"
 #include <algorithm>
@@ -492,9 +493,13 @@ bool pt4_save_midi(const std::string& path, const PT4Tracker& tr, std::string& e
 }
 
 // =============================================================================================
-// 3. FastTracker II (.xm) Import & Export
+// 3. XM (.xm) Import & Export
 // =============================================================================================
 bool pt4_load_xm(const std::string& path, PT4Tracker& tr, std::string& err) {
+    auto extSong = std::make_shared<pt4x::Song>();
+    if (!pt4x::loadModule(path, *extSong, err)) return false;
+    tr.setExtSong(std::move(extSong));
+    return true;
     std::vector<uint8_t> d;
     if (!readFileBytes(path, d) || d.size() < 80) { err = "CANNOT READ XM FILE"; return false; }
     if (std::memcmp(d.data(), "Extended Module: ", 17) != 0) { err = "NOT AN XM FILE"; return false; }

@@ -54,6 +54,7 @@ public:
     bool recordSong = false;      // RECORD: Pattern/Song
     bool playNoteMulti = false;   // PLAYNOTE: Single/Multi
     bool splitMode = false;       // SPLIT / NOSPLIT
+    bool radioSaveSongs = false;  // page 7 RADIO SETUP: save downloaded songs
     int multi[4] = { 1, 2, 3, 4 };
 
     // song information (page 5) sidecar, <module>.pt4info

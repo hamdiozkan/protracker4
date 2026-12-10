@@ -100,6 +100,7 @@ long pt4_length_ms(const pt4_song *song);           /* -1 unknown (no end within
 void pt4_position(const pt4_song *song, int *order, int *row);
 int  pt4_ended(const pt4_song *song);               /* song end reached (F00 or an order played again) */
 void pt4_set_loop(pt4_song *song, int on);          /* on: keep playing after the end as PT does; default off */
+void pt4_set_freeze_seq(pt4_song *song, int on);    /* on: stop pattern advance while letting active voices decay */
 void pt4_mute(pt4_song *song, int chan, int on);    /* chan 0-based; output only, the replayer keeps running */
 
 /* Options, see PT4_OPT_* */
