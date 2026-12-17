@@ -474,6 +474,12 @@ static void saveScreenshotBMP(const char* filepath, const uint32_t* buf) {
 }
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
+    // VST scan child ("--pt4scan <kind> <file> <out>"): tries one plugin in a throw-away process,
+    // so a plugin that crashes while loading cannot take the program down. Must run before anything else.
+    {
+        int scanRc = PT4Vst::scanChild();
+        if (scanRc >= 0) return scanRc;
+    }
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     static AppContext app;
     g_app = &app;

@@ -4,6 +4,39 @@ Bu dosya, **ProTracker 4.1 Windows Edition** (Windows x64 / x86) projesinin geli
 
 ---
 
+## [4.1.19] — 2026-12-17 — Playlist Düzeltmeleri, 64-bit Derleme, 32-bit VST ve VST3, Disk Op Listeleri
+
+### Playlist (`pt4_tracker.cpp`, `pt4_audio.*`, `pt4_xmixer.cpp`)
+- Playlist'te XM, S3M veya IT'den sonra MOD gelince ekranda yeni parçanın pattern'leri görünürken bir önceki parça çalmaya devam ediyordu. MOD yüklenirken eski XM/S3M/IT mikseri artık bırakılıyor.
+- Parçanın sonundaki geri `Bxx` atlaması (ELYSIUM.MOD'daki `B09` gibi) bazen parçayı bitirmek yerine baştan döndürüyordu. Özellikle POS ile ileri sarılınca oluyordu. Çalınan order'lar artık ses tarafında ayrıca tutuluyor; ileri sarınca o noktaya kadarki order'lar da çalınmış sayılıyor. Parça bitince sıradakine, REPEAT'te listenin başına geçiliyor.
+
+### S3M / IT efektleri (`pt4_xsong.cpp`)
+- S3M ve IT'de order listesindeki `+++` ve `---` işaretleri ayıklanırken `Bxx` eski numarayla kalıyordu, atlamalar yanlış order'a gidiyordu. `Bxx` değerleri artık yeni sıraya çevriliyor.
+- IT'de `Cxx` onaltılık okunuyor (`C10` = satır 16). S3M'de eskisi gibi onluk.
+
+### 64-bit derleme ve VST (`pt4_plughost.*`, `pt4_plugbridge.h`, `pt4_vst.*`, `pluginserver/`)
+- Windows sürümü artık 64-bit derleniyor. 32-bit exe 64-bit eklentileri yükleyemediği için listede neredeyse hiçbir şey görünmüyordu.
+- Eklenti tarafı FastTracker 3'teki kodla değiştirildi:
+  - 32-bit VST2 eklentiler (Nexus vb.) `pt4-pluginserver32.exe` içinde çalışıyor; ses ve MIDI paylaşılan bellekle gidip geliyor.
+  - VST3 desteği eklendi.
+  - Her eklenti taranırken ayrı bir süreçte deneniyor; yüklenirken çöken bir eklenti programı düşürmüyor.
+- PATHS'te SAVE'e basınca açılan tarama penceresine ilerleme çubuğu, denenen dosya ve sonuç listesi kondu.
+- Bazı VST3'lerde PARAMS açılınca program kilitleniyordu. Eklentiler artık ana thread'de yükleniyor.
+- Enstrüman listesinde VSTi'nin yanında seçili preset'in adı da yazıyor (`Pianoteq 9: Steinway D` gibi). Eklentinin kendi penceresinden seçilen preset de görünüyor. Roland Cloud gibi preset adı vermeyen eklentilerde ton adı eklentinin kayıtlı durumundan okunuyor. Sığmayan adlar kayarak gösteriliyor.
+
+### Disk Op (`pt4_ui.cpp`)
+- VSTI/VSTFX, SF2, BUILT-IN SYNTH ve BUILT-IN FX düğmeleri artık ayrı pencere açmıyor, içerikleri dosya listesinde çıkıyor. VSTI ve VST FX listenin üstünde iki sekme. SF2 dosyaları ve synth kategorileri klasör gibi açılıyor, `<< BACK` ile geri dönülüyor. Tıklayınca seçiliyor, tekrar tıklayınca ya da LOAD ile atanıyor; atanmış olan `*` ile işaretli.
+
+### Klavye ve oktav (`pt4_ui.cpp`)
+- TAB bir sonraki track'e, SHIFT+TAB bir öncekine geçiyor.
+- Klavyenin çaldığı oktav durum çubuğundaki göstergeden değiştirilebiliyor: sol tık yukarı, sağ tık aşağı, tekerlek de çalışıyor. Klavyeden CTRL+YUKARI / CTRL+AŞAĞI. Numpad `*` ve `/` duruyor.
+
+### Derleme
+- CMake ayarı 64-bit (`-A x64`) derlemeye göre güncellendi. Derleme sonunda `pt4-pluginserver32.exe` exe'nin yanına kopyalanıyor.
+- `ABOUT` ekranındaki sürüm 4.1.19 yapıldı.
+
+---
+
 ## [4.1.18] — 2026-12-10 — Mini Player, 10-Band EQ, Ortak Playlist, Radio ve XM/S3M/IT Ses Motoru Güncellemeleri
 
 ### Mini Player Modu, 10-Band Stereo Equalizer ve Ortak Playlist (`pt4_ui.*`, `pt4_audio.*`)
@@ -135,7 +168,6 @@ Bu dosya, **ProTracker 4.1 Windows Edition** (Windows x64 / x86) projesinin geli
 - `PT4_XM_DEBUG=1` ortam değişkeni ile içe aktarma özeti stderr'e yazdırılabilir.
 
 ### Derleme / proje yolu
-- `C:\pt4work` junction'ı kaldırıldı; çalışma doğrudan `Desktop\Protracker 4.1` içinde.
 - `CMakeLists.txt`: MinGW `windres` aracı boşluk içeren `-I` yollarında çöktüğü için (yol: `Protracker 4.1`) RC derleme kuralından include dizinleri çıkarıldı (`pt4_resource.rc` yalnızca yanındaki `pt4_icon.ico`'yu kullanır).
 
 ---

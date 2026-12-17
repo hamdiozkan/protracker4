@@ -1,11 +1,117 @@
 #include "pt4_audio.h"
 #include "pt4_vst.h"
 #include "pt4_xmixer.h"
+#include <dsound.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <future>
 
 static const double PI = 3.14159265358979323846;
+
+// Minimal Steinberg ASIO COM interface (no external SDK required)
+namespace {
+    typedef long ASIOBool;
+    typedef long ASIOError;
+    enum { ASE_OK = 0, ASE_SUCCESS = 0x3f4847a0 };
+    enum {
+        kAsioInt16LSB = 16,
+        kAsioInt24LSB = 17,
+        kAsioInt32LSB = 18,
+        kAsioFloat32LSB = 19,
+        kAsioFloat64LSB = 20
+    };
+    struct PT4AsioBufferInfo {
+        ASIOBool isInput;
+        long channelNum;
+        void* buffers[2];
+    };
+    struct PT4AsioChannelInfo {
+        long channel;
+        ASIOBool isInput;
+        ASIOBool isActive;
+        long channelGroup;
+        long type;
+        char name[32];
+    };
+    struct PT4AsioCallbacks {
+        void (*bufferSwitch)(long doubleBufferIndex, ASIOBool directProcess);
+        void (*sampleRateDidChange)(double sRate);
+        long (*asioMessage)(long selector, long value, void* message, double* opt);
+        void* (*bufferSwitchTimeInfo)(void* params, long doubleBufferIndex, ASIOBool directProcess);
+    };
+    struct IASIO : public IUnknown {
+        virtual ASIOBool init(void* sysHandle) = 0;
+        virtual void getDriverName(char* name) = 0;
+        virtual long getDriverVersion() = 0;
+        virtual void getErrorMessage(char* string) = 0;
+        virtual ASIOError start() = 0;
+        virtual ASIOError stop() = 0;
+        virtual ASIOError getChannels(long* numInputChannels, long* numOutputChannels) = 0;
+        virtual ASIOError getLatencies(long* inputLatency, long* outputLatency) = 0;
+        virtual ASIOError getBufferSize(long* minSize, long* maxSize, long* preferredSize, long* granularity) = 0;
+        virtual ASIOError canSampleRate(double sampleRate) = 0;
+        virtual ASIOError getSampleRate(double* sampleRate) = 0;
+        virtual ASIOError setSampleRate(double sampleRate) = 0;
+        virtual ASIOError getClockSources(void* clocks, long* numSources) = 0;
+        virtual ASIOError setClockSource(long reference) = 0;
+        virtual ASIOError getSamplePosition(void* sPos, void* tStamp) = 0;
+        virtual ASIOError getChannelInfo(PT4AsioChannelInfo* info) = 0;
+        virtual ASIOError createBuffers(PT4AsioBufferInfo* bufferInfos, long numChannels, long bufferSize, PT4AsioCallbacks* callbacks) = 0;
+        virtual ASIOError disposeBuffers() = 0;
+        virtual ASIOError controlPanel() = 0;
+        virtual ASIOError future(long selector, void* opt) = 0;
+        virtual ASIOError outputReady() = 0;
+    };
+
+    struct AsioContext {
+        IASIO* driver = nullptr;
+        PT4AsioBufferInfo bufInfos[2] = {};
+        long bufSize = 512;
+        long sampleTypes[2] = { kAsioInt32LSB, kAsioInt32LSB };
+        bool buffersCreated = false;
+        bool started = false;
+        std::vector<int16_t> tmpStereo;
+        PT4AsioCallbacks callbacks = {};
+    };
+
+    static PT4Audio* g_asioOwner = nullptr;
+
+    static void asioWriteChannel(void* dst, long type, const int16_t* stereo, size_t frames, int chOffset) {
+        if (!dst) return;
+        if (type == kAsioInt32LSB) {
+            int32_t* p = (int32_t*)dst;
+            for (size_t i = 0; i < frames; ++i) p[i] = ((int32_t)stereo[i * 2 + chOffset]) << 16;
+        } else if (type == kAsioFloat32LSB) {
+            float* p = (float*)dst;
+            for (size_t i = 0; i < frames; ++i) p[i] = (float)stereo[i * 2 + chOffset] / 32768.0f;
+        } else if (type == kAsioInt16LSB) {
+            int16_t* p = (int16_t*)dst;
+            for (size_t i = 0; i < frames; ++i) p[i] = stereo[i * 2 + chOffset];
+        } else if (type == kAsioInt24LSB) {
+            uint8_t* p = (uint8_t*)dst;
+            for (size_t i = 0; i < frames; ++i) {
+                int32_t v = ((int32_t)stereo[i * 2 + chOffset]) << 8;
+                p[i * 3 + 0] = (uint8_t)(v & 0xff);
+                p[i * 3 + 1] = (uint8_t)((v >> 8) & 0xff);
+                p[i * 3 + 2] = (uint8_t)((v >> 16) & 0xff);
+            }
+        } else if (type == kAsioFloat64LSB) {
+            double* p = (double*)dst;
+            for (size_t i = 0; i < frames; ++i) p[i] = (double)stereo[i * 2 + chOffset] / 32768.0;
+        }
+    }
+
+    static void asioSampleRateDidChange(double /*sRate*/) {}
+    static long asioMessageCb(long selector, long value, void* /*message*/, double* /*opt*/) {
+        // kAsioSelectorSupported = 1, kAsioEngineVersion = 2, kAsioSupportsTimeInfo = 7
+        if (selector == 1) return (value == 2 || value == 7) ? 1 : 0;
+        if (selector == 2) return 2;
+        return 0;
+    }
+}
 
 PT4Audio::PT4Audio()
     : m_hWaveOut(NULL)
@@ -51,6 +157,19 @@ PT4Audio::~PT4Audio() {
 }
 
 bool PT4Audio::init() {
+    m_shuttingDown.store(false);
+    m_threadStop.store(false);
+    m_lastError.clear();
+    switch (m_backend) {
+        case PT4AudioBackend::DirectSound: return initDirectSound();
+        case PT4AudioBackend::Wasapi:      return initWasapi();
+        case PT4AudioBackend::Asio:        return initAsio();
+        case PT4AudioBackend::WaveOut:
+        default:                           return initWaveOut();
+    }
+}
+
+bool PT4Audio::initWaveOut() {
     WAVEFORMATEX wfx;
     std::memset(&wfx, 0, sizeof(wfx));
     wfx.wFormatTag = WAVE_FORMAT_PCM;
@@ -70,6 +189,7 @@ bool PT4Audio::init() {
     );
 
     if (res != MMSYSERR_NOERROR) {
+        m_lastError = "WAVEOUT OPEN FAILED";
         return false;
     }
 
@@ -91,10 +211,7 @@ bool PT4Audio::init() {
     return true;
 }
 
-void PT4Audio::shutdown() {
-    m_shuttingDown.store(true);
-    m_playing.store(false);
-
+void PT4Audio::shutdownWaveOut() {
     if (m_hWaveOut) {
         HWAVEOUT hwo = m_hWaveOut;
         m_hWaveOut = NULL;
@@ -110,10 +227,406 @@ void PT4Audio::shutdown() {
     }
 }
 
+bool PT4Audio::initDirectSound() {
+    std::promise<bool> ready;
+    std::future<bool> fut = ready.get_future();
+    m_audioThread = std::thread([this, &ready]() {
+        typedef HRESULT(WINAPI* FnDirectSoundCreate8)(LPCGUID, LPDIRECTSOUND8*, LPUNKNOWN);
+        HMODULE hDs = LoadLibraryA("dsound.dll");
+        FnDirectSoundCreate8 pCreate8 = hDs ? (FnDirectSoundCreate8)GetProcAddress(hDs, "DirectSoundCreate8") : nullptr;
+        if (!pCreate8) {
+            m_lastError = "DSOUND.DLL NOT FOUND";
+            if (hDs) FreeLibrary(hDs);
+            ready.set_value(false);
+            return;
+        }
+        IDirectSound8* ds = nullptr;
+        if (FAILED(pCreate8(nullptr, &ds, nullptr)) || !ds) {
+            m_lastError = "DIRECTSOUND CREATE FAILED";
+            FreeLibrary(hDs);
+            ready.set_value(false);
+            return;
+        }
+        HWND hwnd = GetActiveWindow();
+        if (!hwnd) hwnd = GetDesktopWindow();
+        if (FAILED(ds->SetCooperativeLevel(hwnd, DSSCL_PRIORITY))) {
+            ds->Release();
+            FreeLibrary(hDs);
+            m_lastError = "DIRECTSOUND COOP FAILED";
+            ready.set_value(false);
+            return;
+        }
+
+        WAVEFORMATEX wfx = {};
+        wfx.wFormatTag = WAVE_FORMAT_PCM;
+        wfx.nChannels = 2;
+        wfx.nSamplesPerSec = PT4_AUDIO_SAMPLE_RATE;
+        wfx.wBitsPerSample = 16;
+        wfx.nBlockAlign = 4;
+        wfx.nAvgBytesPerSec = PT4_AUDIO_SAMPLE_RATE * 4;
+
+        const DWORD bufFrames = 4096;
+        const DWORD bufBytes = bufFrames * 4;
+        const DWORD chunkFrames = 512;
+        const DWORD chunkBytes = chunkFrames * 4;
+
+        DSBUFFERDESC dsbd = {};
+        dsbd.dwSize = sizeof(DSBUFFERDESC);
+        dsbd.dwFlags = DSBCAPS_GLOBALFOCUS | DSBCAPS_GETCURRENTPOSITION2;
+        dsbd.dwBufferBytes = bufBytes;
+        dsbd.lpwfxFormat = &wfx;
+
+        IDirectSoundBuffer* buf = nullptr;
+        if (FAILED(ds->CreateSoundBuffer(&dsbd, &buf, nullptr)) || !buf) {
+            ds->Release();
+            FreeLibrary(hDs);
+            m_lastError = "DIRECTSOUND BUFFER FAILED";
+            ready.set_value(false);
+            return;
+        }
+
+        void* p1 = nullptr; DWORD s1 = 0; void* p2 = nullptr; DWORD s2 = 0;
+        if (SUCCEEDED(buf->Lock(0, bufBytes, &p1, &s1, &p2, &s2, 0))) {
+            if (p1) std::memset(p1, 0, s1);
+            if (p2) std::memset(p2, 0, s2);
+            buf->Unlock(p1, s1, p2, s2);
+        }
+        buf->Play(0, 0, DSBPLAY_LOOPING);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        ready.set_value(true);
+
+        DWORD writeCursor = 0;
+        std::vector<int16_t> tmp(chunkFrames * 2);
+        while (!m_threadStop.load()) {
+            DWORD playPos = 0, safeWrite = 0;
+            if (SUCCEEDED(buf->GetCurrentPosition(&playPos, &safeWrite))) {
+                DWORD avail = (playPos >= writeCursor) ? (playPos - writeCursor) : (bufBytes - writeCursor + playPos);
+                while (avail >= chunkBytes && !m_threadStop.load()) {
+                    renderAudioFrames(tmp.data(), chunkFrames);
+                    if (SUCCEEDED(buf->Lock(writeCursor, chunkBytes, &p1, &s1, &p2, &s2, 0))) {
+                        if (p1 && s1 > 0) std::memcpy(p1, tmp.data(), s1);
+                        if (p2 && s2 > 0) std::memcpy(p2, (const uint8_t*)tmp.data() + s1, s2);
+                        buf->Unlock(p1, s1, p2, s2);
+                    }
+                    writeCursor = (writeCursor + chunkBytes) % bufBytes;
+                    avail -= chunkBytes;
+                }
+            }
+            Sleep(4);
+        }
+
+        buf->Stop();
+        buf->Release();
+        ds->Release();
+        FreeLibrary(hDs);
+    });
+    if (!fut.get()) {
+        if (m_audioThread.joinable()) m_audioThread.join();
+        return false;
+    }
+    return true;
+}
+
+bool PT4Audio::initWasapi() {
+    std::promise<bool> ready;
+    std::future<bool> fut = ready.get_future();
+    m_audioThread = std::thread([this, &ready]() {
+        HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        IMMDeviceEnumerator* enumerator = nullptr;
+        IMMDevice* device = nullptr;
+        IAudioClient* client = nullptr;
+        IAudioRenderClient* render = nullptr;
+        HANDLE hEvt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+
+        auto fail = [&](const char* msg) {
+            m_lastError = msg;
+            if (render) render->Release();
+            if (client) client->Release();
+            if (device) device->Release();
+            if (enumerator) enumerator->Release();
+            if (hEvt) CloseHandle(hEvt);
+            if (SUCCEEDED(hrCom)) CoUninitialize();
+            ready.set_value(false);
+        };
+
+        if (!hEvt || FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&enumerator))) {
+            fail("WASAPI ENUMERATOR FAILED"); return;
+        }
+        if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device))) {
+            fail("WASAPI NO OUTPUT DEVICE"); return;
+        }
+        if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&client))) {
+            fail("WASAPI ACTIVATE FAILED"); return;
+        }
+
+        WAVEFORMATEX wfx = {};
+        wfx.wFormatTag = WAVE_FORMAT_PCM;
+        wfx.nChannels = 2;
+        wfx.nSamplesPerSec = PT4_AUDIO_SAMPLE_RATE;
+        wfx.wBitsPerSample = 16;
+        wfx.nBlockAlign = 4;
+        wfx.nAvgBytesPerSec = PT4_AUDIO_SAMPLE_RATE * 4;
+
+        const REFERENCE_TIME hnsBuf = 200000; // 20 ms
+        DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        if (FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, hnsBuf, 0, &wfx, nullptr))) {
+            if (FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, hnsBuf, 0, &wfx, nullptr))) {
+                fail("WASAPI INIT FAILED"); return;
+            }
+        }
+        if (FAILED(client->SetEventHandle(hEvt))) { fail("WASAPI EVENT FAILED"); return; }
+        UINT32 bufFrames = 0;
+        if (FAILED(client->GetBufferSize(&bufFrames)) || bufFrames == 0) { fail("WASAPI BUFSIZE FAILED"); return; }
+        if (FAILED(client->GetService(__uuidof(IAudioRenderClient), (void**)&render))) { fail("WASAPI SERVICE FAILED"); return; }
+
+        BYTE* pData = nullptr;
+        if (SUCCEEDED(render->GetBuffer(bufFrames, &pData))) {
+            std::memset(pData, 0, bufFrames * 4);
+            render->ReleaseBuffer(bufFrames, 0);
+        }
+        if (FAILED(client->Start())) { fail("WASAPI START FAILED"); return; }
+
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        ready.set_value(true);
+
+        while (!m_threadStop.load()) {
+            WaitForSingleObject(hEvt, 50);
+            if (m_threadStop.load()) break;
+            UINT32 pad = 0;
+            if (SUCCEEDED(client->GetCurrentPadding(&pad)) && bufFrames > pad) {
+                UINT32 toWrite = bufFrames - pad;
+                if (SUCCEEDED(render->GetBuffer(toWrite, &pData)) && pData) {
+                    renderAudioFrames((int16_t*)pData, toWrite);
+                    render->ReleaseBuffer(toWrite, 0);
+                }
+            }
+        }
+
+        client->Stop();
+        render->Release();
+        client->Release();
+        device->Release();
+        enumerator->Release();
+        CloseHandle(hEvt);
+        if (SUCCEEDED(hrCom)) CoUninitialize();
+    });
+    if (!fut.get()) {
+        if (m_audioThread.joinable()) m_audioThread.join();
+        return false;
+    }
+    return true;
+}
+
+std::vector<std::string> PT4Audio::listAsioDrivers() {
+    std::vector<std::string> out;
+    HKEY hAsio = nullptr;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\ASIO", 0, KEY_READ, &hAsio) != ERROR_SUCCESS)
+        return out;
+    char name[256];
+    for (DWORD i = 0;; ++i) {
+        DWORD len = sizeof(name);
+        if (RegEnumKeyExA(hAsio, i, name, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS)
+            break;
+        out.emplace_back(name);
+    }
+    RegCloseKey(hAsio);
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+static void pt4AsioBufferSwitchImpl(long index, PT4Audio* audio, AsioContext* ctx) {
+    if (!audio || !ctx || ctx->bufSize <= 0) return;
+    size_t frames = (size_t)ctx->bufSize;
+    if (ctx->tmpStereo.size() < frames * 2) ctx->tmpStereo.resize(frames * 2);
+    audio->renderAudioFrames(ctx->tmpStereo.data(), frames);
+    asioWriteChannel(ctx->bufInfos[0].buffers[index], ctx->sampleTypes[0], ctx->tmpStereo.data(), frames, 0);
+    asioWriteChannel(ctx->bufInfos[1].buffers[index], ctx->sampleTypes[1], ctx->tmpStereo.data(), frames, 1);
+    if (ctx->driver) ctx->driver->outputReady();
+}
+
+bool PT4Audio::initAsio() {
+    if (m_asioDriverName.empty()) {
+        auto drivers = listAsioDrivers();
+        if (drivers.empty()) { m_lastError = "NO ASIO DRIVERS FOUND"; return false; }
+        m_asioDriverName = drivers[0];
+    }
+
+    std::string subKey = "SOFTWARE\\ASIO\\" + m_asioDriverName;
+    HKEY hDrv = nullptr;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, subKey.c_str(), 0, KEY_READ, &hDrv) != ERROR_SUCCESS) {
+        m_lastError = "ASIO REGISTRY KEY NOT FOUND";
+        return false;
+    }
+    char clsidStr[128] = {};
+    DWORD clsidLen = sizeof(clsidStr);
+    LONG rq = RegQueryValueExA(hDrv, "CLSID", nullptr, nullptr, (LPBYTE)clsidStr, &clsidLen);
+    RegCloseKey(hDrv);
+    if (rq != ERROR_SUCCESS) { m_lastError = "ASIO CLSID MISSING"; return false; }
+
+    wchar_t wClsid[128] = {};
+    MultiByteToWideChar(CP_ACP, 0, clsidStr, -1, wClsid, 128);
+    CLSID clsid = {};
+    if (FAILED(CLSIDFromString(wClsid, &clsid))) { m_lastError = "ASIO INVALID CLSID"; return false; }
+
+    AsioContext* ctx = new AsioContext();
+    IASIO* drv = nullptr;
+    if (FAILED(CoCreateInstance(clsid, nullptr, CLSCTX_INPROC_SERVER, clsid, (void**)&drv)) || !drv) {
+        delete ctx;
+        m_lastError = "ASIO DRIVER LOAD FAILED (64-BIT?)";
+        return false;
+    }
+    ctx->driver = drv;
+
+    HWND hwnd = GetActiveWindow();
+    if (!hwnd) hwnd = GetDesktopWindow();
+    if (!drv->init((void*)hwnd)) {
+        char errBuf[256] = {};
+        drv->getErrorMessage(errBuf);
+        drv->Release();
+        delete ctx;
+        m_lastError = errBuf[0] ? std::string("ASIO: ") + errBuf : "ASIO INIT FAILED";
+        return false;
+    }
+
+    long inCh = 0, outCh = 0;
+    drv->getChannels(&inCh, &outCh);
+    if (outCh < 2) {
+        drv->Release();
+        delete ctx;
+        m_lastError = "ASIO NEEDS >= 2 OUTPUT CHANNELS";
+        return false;
+    }
+
+    if (drv->canSampleRate(48000.0) == ASE_OK) drv->setSampleRate(48000.0);
+
+    long minSz = 0, maxSz = 0, prefSz = 512, gran = 0;
+    drv->getBufferSize(&minSz, &maxSz, &prefSz, &gran);
+    if (prefSz <= 0) prefSz = 512;
+    if (minSz > 0 && prefSz < minSz) prefSz = minSz;
+    if (maxSz > 0 && prefSz > maxSz) prefSz = maxSz;
+    ctx->bufSize = prefSz;
+    ctx->tmpStereo.resize((size_t)prefSz * 2);
+
+    for (int ch = 0; ch < 2; ++ch) {
+        PT4AsioChannelInfo ci = {};
+        ci.channel = ch;
+        ci.isInput = 0;
+        if (drv->getChannelInfo(&ci) == ASE_OK) ctx->sampleTypes[ch] = ci.type;
+        ctx->bufInfos[ch].isInput = 0;
+        ctx->bufInfos[ch].channelNum = ch;
+    }
+
+    g_asioOwner = this;
+    m_asioCtx = ctx;
+    ctx->callbacks.bufferSwitch = [](long index, ASIOBool /*direct*/) {
+        if (g_asioOwner && g_asioOwner->m_asioCtx && !g_asioOwner->m_shuttingDown.load()) {
+            pt4AsioBufferSwitchImpl(index, g_asioOwner, (AsioContext*)g_asioOwner->m_asioCtx);
+        }
+    };
+    ctx->callbacks.sampleRateDidChange = asioSampleRateDidChange;
+    ctx->callbacks.asioMessage = asioMessageCb;
+    ctx->callbacks.bufferSwitchTimeInfo = [](void* /*p*/, long index, ASIOBool /*d*/) -> void* {
+        if (g_asioOwner && g_asioOwner->m_asioCtx && !g_asioOwner->m_shuttingDown.load()) {
+            pt4AsioBufferSwitchImpl(index, g_asioOwner, (AsioContext*)g_asioOwner->m_asioCtx);
+        }
+        return nullptr;
+    };
+
+    if (drv->createBuffers(ctx->bufInfos, 2, prefSz, &ctx->callbacks) != ASE_OK) {
+        m_asioCtx = nullptr;
+        g_asioOwner = nullptr;
+        drv->Release();
+        delete ctx;
+        m_lastError = "ASIO CREATE BUFFERS FAILED";
+        return false;
+    }
+    ctx->buffersCreated = true;
+
+    if (drv->start() != ASE_OK) {
+        shutdownAsio();
+        m_lastError = "ASIO START FAILED";
+        return false;
+    }
+    ctx->started = true;
+    return true;
+}
+
+void PT4Audio::shutdownAsio() {
+    AsioContext* ctx = (AsioContext*)m_asioCtx;
+    m_asioCtx = nullptr;
+    if (g_asioOwner == this) g_asioOwner = nullptr;
+    if (!ctx) return;
+    if (ctx->driver) {
+        if (ctx->started) ctx->driver->stop();
+        if (ctx->buffersCreated) ctx->driver->disposeBuffers();
+        ctx->driver->Release();
+    }
+    delete ctx;
+}
+
+void PT4Audio::shutdown() {
+    m_shuttingDown.store(true);
+    m_playing.store(false);
+    m_threadStop.store(true);
+
+    if (m_audioThread.joinable()) {
+        m_audioThread.join();
+    }
+    shutdownWaveOut();
+    shutdownAsio();
+}
+
+bool PT4Audio::switchBackend(PT4AudioBackend backend, const std::string& asioDriver) {
+    bool wasPlaying = m_playing.load();
+    PT4AudioBackend prevBackend = m_backend;
+    std::string prevAsio = m_asioDriverName;
+
+    shutdown();
+    m_backend = backend;
+    m_asioDriverName = asioDriver;
+
+    if (!init()) {
+        std::string err = m_lastError;
+        shutdown();
+        m_backend = prevBackend;
+        m_asioDriverName = prevAsio;
+        if (!init()) {
+            m_backend = PT4AudioBackend::WaveOut;
+            m_asioDriverName.clear();
+            init();
+        }
+        m_lastError = err;
+        m_playing.store(wasPlaying);
+        return false;
+    }
+    m_playing.store(wasPlaying);
+    return true;
+}
+
+std::string PT4Audio::getBackendDisplayName() const {
+    switch (m_backend) {
+        case PT4AudioBackend::DirectSound: return "DIRECTSOUND DX";
+        case PT4AudioBackend::Wasapi:      return "WASAPI AUDIO";
+        case PT4AudioBackend::Asio:        return m_asioDriverName.empty() ? "ASIO AUDIO" : ("ASIO: " + m_asioDriverName);
+        case PT4AudioBackend::WaveOut:
+        default:                           return "WIN32 WAVEOUT";
+    }
+}
+
+std::string PT4Audio::getBackendShortName() const {
+    switch (m_backend) {
+        case PT4AudioBackend::DirectSound: return "DIRECTX";
+        case PT4AudioBackend::Wasapi:      return "WASAPI";
+        case PT4AudioBackend::Asio:        return "ASIO";
+        case PT4AudioBackend::WaveOut:
+        default:                           return "WAVEOUT";
+    }
+}
+
 void PT4Audio::setSong(pt4_song* song) { setSongAt(song, -1, 0, 6, 125); }
 
 // order < 0: restart at the beginning (bit exact seek), else jump to order/row (live edit rebuilds)
-void PT4Audio::setSongAt(pt4_song* song, int order, int row, int speed, int tempo) {
+void PT4Audio::setSongAt(pt4_song* song, int order, int row, int speed, int tempo, bool keepOrderHistory) {
     m_softStopping.store(false);
     m_softStopGain = 1.0f;
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -135,6 +648,10 @@ void PT4Audio::setSongAt(pt4_song* song, int order, int row, int speed, int temp
         pt4_position(m_song, &ord, &row);
         m_curOrder.store(ord);
         m_curRow.store(row);
+        if (keepOrderHistory) { m_orderSeen[ord & 255] = 1; m_lastOrder = ord; }
+        else resetOrderHistory(ord);
+    } else if (!keepOrderHistory) {
+        resetOrderHistory(-1);
     }
 }
 
@@ -148,6 +665,7 @@ void PT4Audio::setExtMixer(std::shared_ptr<pt4x::Mixer> mixer) {
         for (int c = 0; c < PT4_MAX_CHANNELS; ++c) {
             if (m_extMixer->isChannelMuted(c) != m_muted[c]) m_extMixer->toggleMuteChannel(c);
         }
+        m_extMixer->setSongLoop(m_songLoop.load());
         m_curOrder.store(m_extMixer->orderIndex());
         m_curRow.store(m_extMixer->row());
     }
@@ -160,6 +678,7 @@ void PT4Audio::setSongLoop(bool loop) {
     m_songLoop.store(loop);
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_song) pt4_set_loop(m_song, loop ? 1 : 0);
+    if (m_extMixer) m_extMixer->setSongLoop(loop);
 }
 
 void PT4Audio::play() {
@@ -207,6 +726,7 @@ void PT4Audio::jumpTo(int order, int row, int speed, int tempo) {
         pt4_position(m_song, &ord, &r);
         m_curOrder.store(ord);
         m_curRow.store(r);
+        resetOrderHistory(ord);
     }
 }
 
@@ -229,6 +749,7 @@ void PT4Audio::stop() {
         pt4_position(m_song, &ord, &row);
         m_curOrder.store(ord);
         m_curRow.store(row);
+        resetOrderHistory(ord);
     }
     for (int b = 0; b < PT4_SPECTRUM_BANDS; ++b) {
         m_spectrumBands[b] = 0.0f;
@@ -412,8 +933,11 @@ void CALLBACK PT4Audio::waveOutProc(HWAVEOUT hwo, UINT uMsg, DWORD_PTR dwInstanc
 }
 
 void PT4Audio::fillBuffer(WAVEHDR* hdr) {
-    int16_t* out = (int16_t*)hdr->lpData;
-    size_t frames = PT4_AUDIO_BUFFER_FRAMES;
+    renderAudioFrames((int16_t*)hdr->lpData, PT4_AUDIO_BUFFER_FRAMES);
+}
+
+void PT4Audio::renderAudioFrames(int16_t* out, size_t frames) {
+    if (!out || frames == 0) return;
 
     bool softStopping = m_softStopping.load();
     bool softStopJustEnded = false;
@@ -447,12 +971,16 @@ void PT4Audio::fillBuffer(WAVEHDR* hdr) {
                 m_elapsedSeconds.store((uint32_t)(m_samplesPlayed / PT4_AUDIO_SAMPLE_RATE));
                 m_curOrder.store(m_extMixer->orderIndex());
                 m_curRow.store(m_extMixer->row());
+                if (!m_extMixer->playing() && m_extMixer->songEnded()) {
+                    m_playing.store(false);
+                    m_songFinished.store(true);
+                }
             }
             if (!softStopJustEnded) {
                 float lvls[PT4_MAX_CHANNELS] = {};
                 m_extMixer->meters(lvls, PT4_MAX_CHANNELS);
                 for (int c = 0; c < PT4_MAX_CHANNELS; ++c) {
-                    float target = m_muted[c] ? 0.0f : std::min(1.0f, lvls[c] * 1.15f);
+                    float target = m_muted[c] ? 0.0f : std::min(1.0f, std::pow(std::max(0.0f, lvls[c]), 0.60f) * 1.15f);
                     if (softStopping) target *= m_softStopGain;
                     if (target >= m_chanLevels[c]) m_chanLevels[c] = target;
                     else { m_chanLevels[c] *= 0.91f; if (m_chanLevels[c] < 0.01f) m_chanLevels[c] = 0.0f; }
@@ -465,7 +993,7 @@ void PT4Audio::fillBuffer(WAVEHDR* hdr) {
                     int cnt = std::min(PT4_SCOPE_BUFFER_SIZE, n - off);
                     for (int i = 0; i < PT4_SCOPE_BUFFER_SIZE - cnt; ++i) m_scopeBuffers[c][i] = 0;
                     for (int i = 0; i < cnt; ++i) {
-                        float v = tr[off + i] * 32767.0f * (softStopping ? m_softStopGain : 1.0f);
+                        float v = tr[off + i] * 32767.0f * 1.65f * (softStopping ? m_softStopGain : 1.0f);
                         m_scopeBuffers[c][PT4_SCOPE_BUFFER_SIZE - cnt + i] = (int16_t)std::clamp((int)std::lrintf(v), -32768, 32767);
                     }
                 }
@@ -511,6 +1039,17 @@ void PT4Audio::fillBuffer(WAVEHDR* hdr) {
             pt4_position(m_song, &ord, &row);
             m_curOrder.store(ord);
             m_curRow.store(row);
+            // song end by order history: an order that was already played comes again
+            // (backward Bxx / restart). libpt4 has its own table, but a live rebuild resets
+            // that one; this one survives it.
+            if (ord != m_lastOrder) {
+                if (!m_songLoop.load() && m_lastOrder >= 0 && m_orderSeen[ord & 255]) {
+                    m_playing.store(false);
+                    m_songFinished.store(true);
+                }
+                m_orderSeen[ord & 255] = 1;
+                m_lastOrder = ord;
+            }
         }
 
         int numChans = pt4_channels(m_song);

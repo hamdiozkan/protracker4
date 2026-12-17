@@ -13,6 +13,9 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <cstring>
+#include <thread>
 #include "libpt4/include/pt4.h"
 
 namespace pt4x { class Mixer; }
@@ -23,6 +26,13 @@ namespace pt4x { class Mixer; }
 #define PT4_SCOPE_BUFFER_SIZE 512
 #define PT4_SPECTRUM_BANDS 32
 
+enum class PT4AudioBackend {
+    WaveOut = 0,
+    DirectSound = 1,
+    Wasapi = 2,
+    Asio = 3
+};
+
 class PT4Audio {
 public:
     PT4Audio();
@@ -30,9 +40,19 @@ public:
 
     bool init();
     void shutdown();
+    bool switchBackend(PT4AudioBackend backend, const std::string& asioDriver = "");
+    PT4AudioBackend getBackend() const { return m_backend; }
+    std::string getAsioDriverName() const { return m_asioDriverName; }
+    std::string getBackendDisplayName() const;
+    std::string getBackendShortName() const;
+    std::string getLastError() const { return m_lastError; }
+    static std::vector<std::string> listAsioDrivers();
 
     void setSong(pt4_song* song);
-    void setSongAt(pt4_song* song, int order, int row, int speed, int tempo);
+    // keepOrderHistory: live-edit rebuilds pass true so the "already played orders" table
+    // survives the rebuild (otherwise a backward Bxx at the end of the song is not seen as
+    // the song end and playlist / radio mode replays the song from that order)
+    void setSongAt(pt4_song* song, int order, int row, int speed, int tempo, bool keepOrderHistory = false);
     void setExtMixer(std::shared_ptr<pt4x::Mixer> mixer);
     std::shared_ptr<pt4x::Mixer> getExtMixer() const { return m_extMixer; }
     void setStereoQuarters(int q); // PT4_OPT_STEREO: 0 = 100 % .. 4 = mono
@@ -48,6 +68,7 @@ public:
     bool getSongLoop() const { return m_songLoop.load(); }
     bool consumeSongFinished() { return m_songFinished.exchange(false); }
     void stepOffline(int numBuffers = 1);
+    void renderAudioFrames(int16_t* out, size_t frames);
 
     void setMasterVolume(int volume); // 0..64
     int getMasterVolume() const { return m_masterVolume; }
@@ -91,6 +112,20 @@ private:
     void fillBuffer(WAVEHDR* hdr);
     void updateSpectrum(const int16_t* samples, size_t count);
 
+    bool initWaveOut();
+    void shutdownWaveOut();
+    bool initDirectSound();
+    bool initWasapi();
+    bool initAsio();
+    void shutdownAsio();
+
+    PT4AudioBackend m_backend = PT4AudioBackend::WaveOut;
+    std::string m_asioDriverName;
+    std::string m_lastError;
+    std::thread m_audioThread;
+    std::atomic<bool> m_threadStop{false};
+    void* m_asioCtx = nullptr;
+
     HWAVEOUT m_hWaveOut;
     WAVEHDR m_headers[PT4_AUDIO_NUM_BUFFERS];
     int16_t* m_buffers[PT4_AUDIO_NUM_BUFFERS];
@@ -109,6 +144,16 @@ private:
     std::atomic<int> m_curRow;
     std::atomic<uint32_t> m_elapsedSeconds;
     size_t m_samplesPlayed;
+    // orders played since the last start / seek (libpt4 path). Kept across live rebuilds.
+    uint8_t m_orderSeen[256] = {};
+    int m_lastOrder = -1;
+    // start / seek: every order up to the start order counts as played, so a backward Bxx
+    // at the song end still ends the song after the user skipped forward with POS / seek
+    void resetOrderHistory(int order) {
+        std::memset(m_orderSeen, 0, sizeof(m_orderSeen));
+        m_lastOrder = order;
+        for (int o = 0; o <= order && o < 256; ++o) m_orderSeen[o] = 1;
+    }
 
     // Preview state
     std::vector<int8_t> m_previewPcm;

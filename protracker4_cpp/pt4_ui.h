@@ -18,40 +18,8 @@
 #include <functional>
 #include <mutex>
 #include <atomic>
+#include <deque>
 
-#ifdef PT4_ANDROID
-typedef void* HWND;
-inline HWND GetActiveWindow() { return nullptr; }
-#define VK_BACK    0x08
-#define VK_TAB     0x09
-#define VK_RETURN  0x0D
-#define VK_ESCAPE  0x1B
-#define VK_SPACE   0x20
-#define VK_PRIOR   0x21
-#define VK_NEXT    0x22
-#define VK_END     0x23
-#define VK_HOME    0x24
-#define VK_LEFT    0x25
-#define VK_UP      0x26
-#define VK_RIGHT   0x27
-#define VK_DOWN    0x28
-#define VK_MULTIPLY 0x6A
-#define VK_DIVIDE  0x6F
-#define VK_INSERT  0x2D
-#define VK_DELETE  0x2E
-#define VK_F1      0x70
-#define VK_F2      0x71
-#define VK_F3      0x72
-#define VK_F4      0x73
-#define VK_F5      0x74
-#define VK_F6      0x75
-#define VK_F7      0x76
-#define VK_F8      0x77
-#define VK_F9      0x78
-#define VK_F10     0x79
-#define VK_F11     0x7A
-#define VK_F12     0x7B
-#endif
 
 enum PT4ScreenMode {
     SCREEN_TRACKER,
@@ -94,12 +62,13 @@ public:
 
     // Keyboard input
     void onKeyDown(int vkCode, bool shift, bool ctrl, bool alt);
+    void shiftKeyboardOctave(int delta);
     void onKeyUp(int vkCode, int scanCode = 0);
     // physical key info of the next onKeyDown (Windows scan code, auto-repeat flag)
     void setKeyInfo(int scanCode, bool repeat) { m_keyScan = scanCode; m_keyRepeat = repeat; }
     void releaseAllNotes();                 // e.g. when the window loses focus
     bool isPianoOpen() const { return m_pianoOpen; }
-    // direct multi-touch on the on-screen piano (Android): normalized finger coordinates 0..1.
+    // direct multi-touch on the on-screen piano (touch screens): normalized finger coordinates 0..1.
     // return true when the finger belongs to the piano (play / slide = scroll / two fingers = pinch zoom)
     bool pianoTouchDown(int64_t fid, float nx, float ny);
     bool pianoTouchMove(int64_t fid, float nx, float ny);
@@ -121,13 +90,9 @@ public:
     bool loadSampleFromFile(const std::string& filepath);
     bool shouldQuit() const { return m_quitRequested; }
     bool isInPatternArea(int x, int y) const {
-        return m_screenMode != SCREEN_SAMPLER && !m_modal.type && !m_pathsDialogActive && !m_quitConfirmActive
+        return m_screenMode != SCREEN_SAMPLER && !m_modal.type && !m_pathsDialogActive && !m_quitConfirmActive && !m_vstScanModal
             && !m_infoModal && !m_panel.active && x >= 0 && x < PT4_SCREEN_WIDTH - 16 && y >= 150 && y < 150 + patHeight();
     }
-#ifdef PT4_ANDROID
-    void setBaseDir(const std::string& dir);
-    void onFolderPicked(int targetField, const std::string& path);
-#endif
 
 private:
     void renderTopPanel();
@@ -144,6 +109,11 @@ private:
     void renderPosEditBox();
     void renderQuitConfirmDialog();
     void renderPathsDialog();
+    // VST scan window (FT3 style): runs on its own thread, progress bar + file being tried + log
+    void startVstScan();
+    void renderVstScanModal();
+    bool vstScanMouse(int x, int y);
+    bool vstScanKey(int vkCode);
 
     // Visualizers in top panel
     void renderTopVisualizer();
@@ -318,6 +288,21 @@ private:
     // Disk Op file browsing
     std::vector<std::string> m_diskOpFiles;
     std::vector<bool> m_diskOpIsDir;
+    // DISK OP catalog: VSTI/VSTFX, SF2, built-in synth and FX listed in the file list (as in FT3)
+    struct DiskCatItem { std::string label, id, name; int kind = 0; }; // kind: 0 item, 1 folder, 2 back, 4 rescan, 5 none
+    int m_diskCat = 0;          // 0 files, 1 VSTi, 2 VST FX, 3 SF2 files, 4 SF2 presets, 5 synth categories, 6 synth presets, 7 FX
+    std::string m_diskCatArg;   // SF2 file / synth category of a sub list
+    std::vector<DiskCatItem> m_diskCatItems;
+    int m_diskVstTab = 1;       // last VST tab (1 VSTi, 2 VST FX)
+    int m_diskVstCount[2] = { 0, 0 };
+    int diskListTop() const;
+    int diskVisibleRows() const;
+    void diskOpenCatalog(int cat, const std::string& arg = "", bool keepPos = false);
+    void diskCloseCatalog();
+    void diskCatalogBack();
+    void diskCatalogApply(int idx);
+    void diskCatalogClick(int row, int x, bool right);
+    void diskCatalogButton(int cat, bool right);
     int m_diskOpSelected;
     int m_diskOpScroll;
     std::string m_currentDir;
@@ -325,13 +310,29 @@ private:
     bool m_diskOpEditingFile;
     std::string m_defaultModPath;
     std::string m_defaultSmpPath;
+    std::string m_trkPatDir;
+    std::string m_radioDir;
     bool m_pathsDialogActive;
+    struct VstScanUi {
+        std::mutex mu;
+        std::deque<std::string> lines;
+        std::string current, summary;
+        int added = 0, addedInst = 0, addedFx = 0, added32 = 0, addedVst3 = 0;
+        std::string addedNames;
+        std::atomic<int> index{0}, total{0};
+        std::atomic<bool> finished{false};
+    };
+    std::shared_ptr<VstScanUi> m_vstScan;
+    int m_presetTick = 0, m_marqueeTick = 0;
+    std::string marquee(const std::string& s, int width) const;
+    bool m_vstScanModal = false;
     int m_pathsEditField;
     void saveWavFile(const std::string& filepath);
     void saveDefaultPaths();
     // DISK OP (original dat_142E)
     int m_diskType = 1;                       // 0 WAV, 1 MODULE, 2 SONG, 3 TRACK, 4 SAMPLE, 5 PATTERN
-    bool m_diskPacking = false, m_diskSampIff = false, m_diskModIff = false, m_diskHideInfo = false;
+    int m_diskModFormat = 0;                  // 0 ASK, 1 MOD, 2 XMOD, 3 XM, 4 S3M, 5 IT, 6 MID
+    bool m_diskPacking = false, m_diskSampIff = false, m_diskModIff = false, m_diskHideInfo = false, m_diskShowAll = false;
     std::string m_diskMask[6];
     std::vector<std::pair<std::string, std::string>> m_devices; // label, path
     int m_diskHeld = 0, m_diskHeldTicks = 0;
@@ -433,6 +434,8 @@ private:
     void playlistAddFiles();
     void playlistPlayIndex(int idx);
     void playlistAdvance();
+    void setPlaylistMode(bool on);
+    void setRadioMode(bool on);
 
     bool m_radioMode = false;
     std::atomic<bool> m_radioBusy{false};
@@ -464,8 +467,5 @@ private:
     bool handleMiniPlClick(int ox, int x, int y, bool rightButton);
 };
 
-#ifdef PT4_ANDROID
-void launchAndroidFolderPicker(int targetField);
-#endif
 
 #endif // PT4_UI_H

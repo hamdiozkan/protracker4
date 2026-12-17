@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <cstdio>
 
@@ -160,6 +161,10 @@ bool PT4Tracker::loadModuleFromMemory(const void* data, size_t size) {
     pt4_song* song = pt4_open(data, size, nullptr, &err);
     if (!song) return false;
 
+    // PLAYLIST FIX: a previous XM/S3M/IT song lives in m_extSong/m_extMixer. If it is not
+    // dropped here, hasExtSong() stays true and the UI keeps feeding the OLD mixer to the
+    // audio engine: the new MOD's patterns are shown but the previous song keeps playing.
+    clearExtSong();
     if (m_libpt4Song) {
         if (m_onDetach) m_onDetach();
         pt4_close(m_libpt4Song);

@@ -4,15 +4,9 @@
 #include "pt4_dsp.h"
 #include "pt4_formats.h"
 #include "pt4_xmixer.h"
-#ifndef PT4_ANDROID
 #include <commdlg.h>
 #include <shlobj.h>
 #include <winhttp.h>
-#else
-#include <sys/statvfs.h>
-#include <unistd.h>
-#include <chrono>
-#endif
 #include <cstdio>
 #include <cmath>
 #include <cstring>
@@ -30,13 +24,8 @@ static uint32_t pt4Ticks() {
     return (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-#ifdef PT4_ANDROID
-#define PT4_DEF_MOD_PATH "/storage/emulated/0/Music"
-#define PT4_DEF_SMP_PATH "/storage/emulated/0/Music"
-#else
 #define PT4_DEF_MOD_PATH "Modules"
 #define PT4_DEF_SMP_PATH "Samples"
-#endif
 
 std::string PT4UI::cfgPath(const char* name) const {
     return m_baseDir.empty() ? std::string(name) : (m_baseDir + "/" + name);
@@ -101,8 +90,7 @@ PT4UI::PT4UI(PT4Graphics& gfx, PT4Tracker& tracker, PT4Audio& audio)
             std::string p = (k == 1) ? PT4Vst::get().instrument(m_tracker.getSelectedSampleIndex()) : PT4Vst::get().trackFx(m_tracker.getCurrentChannel());
             if (p.empty()) return p;
             if (pt4_is_internal(p)) return pt4_proc_name(p);
-            size_t s = p.find_last_of("\\/"); std::string n = (s == std::string::npos) ? p : p.substr(s + 1);
-            size_t dot = n.rfind('.'); return dot == std::string::npos ? n : n.substr(0, dot);
+            return PT4Vst::get().nameOf(p);
         };
         host.pianoOpen = [this]() { return m_pianoOpen; };
         host.togglePiano = [this]() {
@@ -121,6 +109,43 @@ PT4UI::PT4UI(PT4Graphics& gfx, PT4Tracker& tracker, PT4Audio& audio)
         sh.changed = [this]() { };
         sh.sysInfo = [this](int k) { return sysInfoText(k); };
         sh.printSong = [this]() { printSong(); };
+        sh.audioModeName = [this]() { return m_audio.getBackendShortName(); };
+        sh.selectAudioDriver = [this]() {
+            std::vector<std::string> items = {
+                "WIN32 WAVEOUT",
+                "DIRECTSOUND (DIRECTX)",
+                "WASAPI (LOW LATENCY)"
+            };
+            auto asioDrvs = PT4Audio::listAsioDrivers();
+            if (asioDrvs.empty()) {
+                items.push_back("ASIO: (NO DRIVERS INSTALLED)");
+            } else {
+                for (const auto& d : asioDrvs) items.push_back("ASIO: " + d);
+            }
+            openMenu("AUDIO OUTPUT DRIVER", items, [this, asioDrvs](int idx) {
+                PT4AudioBackend b = PT4AudioBackend::WaveOut;
+                std::string asioName;
+                if (idx == 0) b = PT4AudioBackend::WaveOut;
+                else if (idx == 1) b = PT4AudioBackend::DirectSound;
+                else if (idx == 2) b = PT4AudioBackend::Wasapi;
+                else if (idx >= 3) {
+                    if (asioDrvs.empty()) { setStatusMessage("NO 64-BIT ASIO DRIVERS FOUND"); return; }
+                    b = PT4AudioBackend::Asio;
+                    asioName = asioDrvs[(size_t)(idx - 3)];
+                } else return;
+
+                if (m_audio.switchBackend(b, asioName)) {
+                    if (FILE* fp = fopen(cfgPath("pt4_audio.cfg").c_str(), "wb")) {
+                        fprintf(fp, "%d\n%s\n", (int)b, asioName.c_str());
+                        fclose(fp);
+                    }
+                    setStatusMessage("AUDIO: " + m_audio.getBackendDisplayName());
+                } else {
+                    std::string err = m_audio.getLastError();
+                    setStatusMessage(err.empty() ? "AUDIO SWITCH FAILED" : err);
+                }
+            });
+        };
         m_setup = std::make_unique<PT4Setup>(m_gfx, m_tracker, sh);
         m_tracker.setNoteMapper([this](int n, int& s, int& o) { return m_setup->mapNote(n, s, o); });
     }
@@ -132,6 +157,19 @@ PT4UI::PT4UI(PT4Graphics& gfx, PT4Tracker& tracker, PT4Audio& audio)
     m_gfx.setThemePreset(0);
     loadConfig();
     loadDefaultPaths();
+    playlistLoad();
+    if (FILE* afp = fopen(cfgPath("pt4_audio.cfg").c_str(), "rb")) {
+        char bLine[64] = {}, dLine[256] = {};
+        if (fgets(bLine, sizeof(bLine), afp)) {
+            int bi = atoi(bLine);
+            if (fgets(dLine, sizeof(dLine), afp)) {
+                size_t l = std::strlen(dLine);
+                while (l > 0 && (dLine[l - 1] == '\n' || dLine[l - 1] == '\r')) dLine[--l] = 0;
+            }
+            if (bi > 0 && bi <= 3) m_audio.switchBackend((PT4AudioBackend)bi, dLine);
+        }
+        fclose(afp);
+    }
     {
         std::error_code ec;
         if (fs::exists(m_defaultModPath, ec) && fs::is_directory(m_defaultModPath, ec)) {
@@ -227,6 +265,7 @@ static std::string diskParentOf(const std::string& dir) {
 }
 
 void PT4UI::refreshDiskOpFiles() {
+    m_diskCat = 0; m_diskCatArg.clear(); m_diskCatItems.clear(); // a directory listing ends the catalog
     m_diskOpFiles.clear();
     m_diskOpIsDir.clear();
     try {
@@ -235,10 +274,6 @@ void PT4UI::refreshDiskOpFiles() {
         std::error_code ec;
         if (!fs::exists(m_currentDir, ec) || !fs::is_directory(m_currentDir, ec)) {
             if (fs::exists(m_defaultModPath, ec) && fs::is_directory(m_defaultModPath, ec)) m_currentDir = m_defaultModPath;
-#ifdef PT4_ANDROID
-            else if (fs::is_directory("/storage/emulated/0", ec)) m_currentDir = "/storage/emulated/0";
-            else if (!m_baseDir.empty()) m_currentDir = m_baseDir;
-#endif
         }
         for (const auto& entry : fs::directory_iterator(m_currentDir, ec)) {
             if (ec) break;
@@ -282,9 +317,10 @@ void PT4UI::refreshDiskOpFiles() {
 void PT4UI::saveDefaultPaths() {
     FILE* fp = fopen(cfgPath("pt4_paths.cfg").c_str(), "wb");
     if (!fp) return;
-    fprintf(fp, "%s\n%s\n%s\n%s\n%s\n",
+    fprintf(fp, "%s\n%s\n%s\n%s\n%s\n%s\n%s\n",
             m_defaultModPath.c_str(), m_defaultSmpPath.c_str(), m_vstFolder.c_str(),
-            m_sf2Folder.c_str(), m_generalSf2.c_str());
+            m_sf2Folder.c_str(), m_generalSf2.c_str(), m_radioDir.c_str(),
+            m_trkPatDir.c_str());
     fclose(fp);
 }
 
@@ -305,42 +341,11 @@ void PT4UI::loadDefaultPaths() {
     if (!m_vstFolder.empty()) PT4Vst::get().setFolder(m_vstFolder);
     rdLine(m_sf2Folder, true);
     rdLine(m_generalSf2, true);
+    rdLine(m_radioDir, true);
+    rdLine(m_trkPatDir, true);
     fclose(fp);
 }
 
-#ifdef PT4_ANDROID
-std::string PT4UI::browseFolderDialog(HWND, const char*) {
-    launchAndroidFolderPicker(m_pathsEditField >= 0 ? m_pathsEditField : 0);
-    return "";
-}
-
-void PT4UI::onFolderPicked(int targetField, const std::string& path) {
-    if (path.empty()) return;
-    m_pathsEditField = targetField;
-    if (targetField == 0) m_defaultModPath = path;
-    else if (targetField == 1) m_defaultSmpPath = path;
-    else if (targetField == 3) m_sf2Folder = path;
-    m_currentDir = path;
-    saveDefaultPaths();
-    refreshDiskOpFiles();
-    setStatusMessage("FOLDER SELECTED: " + path);
-}
-
-void PT4UI::setBaseDir(const std::string& dir) {
-    m_baseDir = dir;
-    if (m_baseDir.empty()) return;
-    std::error_code ec;
-    fs::create_directories(m_baseDir + "/Modules", ec);
-    fs::create_directories(m_baseDir + "/Samples", ec);
-    loadConfig();
-    loadDefaultPaths();
-    if (fs::is_directory(m_defaultModPath, ec)) m_currentDir = m_defaultModPath;
-    else if (fs::is_directory("/storage/emulated/0", ec)) m_currentDir = "/storage/emulated/0";
-    else m_currentDir = m_baseDir + "/Modules";
-    refreshDevices();
-    refreshDiskOpFiles();
-}
-#else
 std::string PT4UI::browseFolderDialog(HWND owner, const char* title) {
     char path[MAX_PATH] = "";
     BROWSEINFOA bi;
@@ -359,7 +364,6 @@ std::string PT4UI::browseFolderDialog(HWND owner, const char* title) {
     return "";
 }
 
-#endif
 
 void PT4UI::saveWavFile(const std::string& filepath) {
     pt4_song* song = m_tracker.getLibpt4Song();
@@ -471,6 +475,11 @@ void PT4UI::update() {
         int ss = m_tracker.getSelectedSampleIndex();
         if (!PT4Vst::get().instrument(ss).empty()) PT4Vst::get().ensureLive(ss);
     }
+    if (++m_presetTick >= 30) { // preset names of the VSTis (also presets picked in the plugin window)
+        m_presetTick = 0;
+        PT4Vst::get().refreshPresetNames();
+    }
+    ++m_marqueeTick;
     if (PT4Vst::get().takeEditorClosed()) m_vstHash = 0; // plugin editor closed: adopt its settings
     radioApplyReady();
     if (m_audio.consumeSongFinished()) {
@@ -568,6 +577,7 @@ void PT4UI::render() {
     if (m_panel.active) renderProcPanel();
     if (m_infoModal) renderInfoModal();
     if (m_modal.type) renderModal();
+    if (m_vstScanModal) renderVstScanModal();
 }
 
 static void formatPaddedUnderscore(char* out, size_t outSize, const std::string& str, int width) {
@@ -663,7 +673,7 @@ void PT4UI::renderTopPanel() {
     const PT4Sample& smp = m_tracker.getSelectedSample();
 
     char smpNamePadded[32];
-    formatPaddedUnderscore(smpNamePadded, sizeof(smpNamePadded), instrSlotName(smpIdx), 22);
+    formatPaddedUnderscore(smpNamePadded, sizeof(smpNamePadded), marquee(instrSlotName(smpIdx), 22), 22);
     m_gfx.drawText(48, 80, smpNamePadded, m_gfx.getPaletteColor(3));
 
     // 6. SAMPLE (%02d at 80, 91) & LENGTH (%5u at 176, 91)
@@ -820,12 +830,8 @@ void PT4UI::renderEditOptionsBox() {
 }
 
 void PT4UI::syncMiniWindow(bool enterMini) {
-#ifndef PT4_ANDROID
     LPARAM lp = (m_miniEqOpen ? 1 : 0) | (m_miniPlOpen ? 2 : 0);
     PostMessageA(GetActiveWindow(), WM_APP + 4, enterMini ? 1 : 0, lp);
-#else
-    (void)enterMini;
-#endif
 }
 
 void PT4UI::renderMiniEqPanel(int ox) {
@@ -1104,9 +1110,7 @@ bool PT4UI::handleMiniPlClick(int ox, int x, int y, bool rightButton) {
 
     if (y <= 12) {
         if (x >= ox + 124 && x < ox + 200) {
-            m_playlistMode = !m_playlistMode;
-            if (m_playlistMode) m_radioMode = false;
-            m_audio.setSongLoop(!m_playlistMode && !m_radioMode);
+            setPlaylistMode(!m_playlistMode);
             playlistSave();
         } else if (x >= ox + 202) {
             m_miniPlOpen = false;
@@ -1120,8 +1124,7 @@ bool PT4UI::handleMiniPlClick(int ox, int x, int y, bool rightButton) {
             if (!m_modulePath.empty()) {
                 m_playlist.push_back({ m_modulePath, fs::path(m_modulePath).filename().string() });
                 m_playlistSel = (int)m_playlist.size() - 1;
-                m_playlistMode = true; m_radioMode = false;
-                m_audio.setSongLoop(false);
+                setPlaylistMode(true);
                 playlistSave();
             }
         } else if (x < ox + 128) {
@@ -1170,7 +1173,7 @@ bool PT4UI::handleMiniPlClick(int ox, int x, int y, bool rightButton) {
             bool dbl = (idx == m_miniPlLastClick && m_miniPlDblTimer > 0);
             m_miniPlLastClick = idx; m_miniPlDblTimer = 22;
             if (dbl || rightButton) {
-                m_playlistMode = true; m_radioMode = false; m_audio.setSongLoop(false);
+                setPlaylistMode(true);
                 playlistPlayIndex(idx);
             } else {
                 m_playlistSel = idx;
@@ -1271,18 +1274,14 @@ void PT4UI::handleMiniPlayerClick(int x, int y, bool rightButton) {
     if (y >= 210 && y <= 226) {
         if (x >= 4 && x < 108) {
             if (!m_playlistLoaded) playlistLoad();
-            m_playlistMode = !m_playlistMode;
-            if (m_playlistMode) m_radioMode = false;
-            m_audio.setSongLoop(!m_playlistMode && !m_radioMode);
+            setPlaylistMode(!m_playlistMode);
             playlistSave();
             setStatusMessage(m_playlistMode ? "PLAYLIST ON" : "PLAYLIST OFF");
         } else if (x >= 108 && x < 202) {
             m_playlistPlayType = (m_playlistPlayType + 1) % 3;
             playlistSave();
         } else if (x >= 202 && x < 296) {
-            m_radioMode = !m_radioMode;
-            if (m_radioMode) m_playlistMode = false;
-            m_audio.setSongLoop(!m_playlistMode && !m_radioMode);
+            setRadioMode(!m_radioMode);
             setStatusMessage(m_radioMode ? "RADIO ON - PRESS PLAY" : "RADIO OFF");
         } else if (x >= 296 && x <= 415) {
             playlistAddFiles();
@@ -1333,10 +1332,8 @@ void PT4UI::renderTopVisualizer() {
         m_audio.getStereoScopeData(left, right, 256);
         m_gfx.drawStereoLineScope(visX, visY, visW, visH, left, right, 256);
     }
-#ifndef PT4_ANDROID
     // Player Mode toggle button to the left of top-right Fullscreen square (x = 1206..1263, y = 0..10)
     m_gfx.drawAmigaButton(1206, 0, 58, 11, "PLAYER", m_miniPlayerMode);
-#endif
 }
 
 void PT4UI::renderStatusLine() {
@@ -1820,41 +1817,6 @@ void PT4UI::renderSamplerScreen() {
 
 std::string PT4UI::sysInfoText(int k) {
     char b[128];
-#ifdef PT4_ANDROID
-    switch (k) {
-        case 0: {
-#if defined(__aarch64__)
-            const char* arch = "ARM64";
-#elif defined(__arm__)
-            const char* arch = "ARM32";
-#elif defined(__x86_64__)
-            const char* arch = "X64";
-#else
-            const char* arch = "X86";
-#endif
-            std::snprintf(b, sizeof(b), "%s %ldC", arch, (long)sysconf(_SC_NPROCESSORS_ONLN));
-            return b;
-        }
-        case 1: return "NEON/VFP";
-        case 2: return "ANDROID";
-        case 3: return "ANDROID";
-        case 4: case 5: {
-            long pages = sysconf(k == 4 ? _SC_PHYS_PAGES : _SC_AVPHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
-            std::snprintf(b, sizeof(b), "%ldM", (long)((long long)pages * ps / (1024LL * 1024LL)));
-            return b;
-        }
-        case 6: return "N/A";
-        case 7: return "SDL2";
-        case 8: return "PT4LIB";
-        case 9: return "SDL TEXTURE BLIT";
-        case 10: return "FULLSCREEN";
-        case 12: return "SOUND: SDL AUDIO 48000 HZ 16 BIT STEREO";
-        case 13: return "MIXER: LIBPT4 PAULA REPLAYER";
-        case 14: return "GFX: SOFTWARE FRAMEBUFFER 1280X360";
-        case 15: return "TOUCH A GADGET TO CHANGE IT";
-    }
-    return "";
-#else
     switch (k) {
         case 0: {
             SYSTEM_INFO si; GetNativeSystemInfo(&si);
@@ -1889,13 +1851,12 @@ std::string PT4UI::sysInfoText(int k) {
             if (h && GetClientRect(h, &rc)) { std::snprintf(b, sizeof(b), "WINDOW %ldX%ld", (long)(rc.right - rc.left), (long)(rc.bottom - rc.top)); return b; }
             return "WINDOW";
         }
-        case 12: return "SOUND: WAVEOUT 48000 HZ 16 BIT STEREO";
+        case 12: return "SOUND: " + m_audio.getBackendDisplayName() + " 48000 HZ";
         case 13: return PT4Vst::get().active() ? "MIXER: LIBPT4 + VST HOST" : "MIXER: LIBPT4 PAULA REPLAYER";
         case 14: return "GFX: SOFTWARE FRAMEBUFFER 1280X360";
         case 15: return "CLICK A GADGET TO CHANGE IT";
     }
     return "";
-#endif
 }
 
 void PT4UI::leaveSetup() {
@@ -1975,11 +1936,12 @@ void PT4UI::renderSetupScreen() {
     if (m_palOp == 3) m_gfx.invertRect(33, 78, 43, 9);
 
     // SOUND block (right)
-    #ifdef PT4_ANDROID
-    m_gfx.drawText(488, 25, "SDL2 AUDIO    ", accent);
-#else
-    m_gfx.drawText(488, 25, "WIN32 WAVEOUT  ", accent);
-#endif
+    {
+        std::string bn = m_audio.getBackendDisplayName();
+        char ab[20];
+        std::snprintf(ab, sizeof(ab), "%-15.15s", bn.c_str());
+        m_gfx.drawText(488, 25, ab, accent);
+    }
     std::snprintf(buf, sizeof(buf), "%2dCH", m_tracker.getNumChannels());
     m_gfx.drawText(472, 36, buf, accent);
     m_gfx.drawText(488, 47, "48000 HZ", accent);
@@ -1988,11 +1950,12 @@ void PT4UI::renderSetupScreen() {
     m_gfx.drawText(488, 91, buf, accent);
     std::snprintf(buf, sizeof(buf), "%3d %%", m_setupStereo);
     m_gfx.drawText(488, 102, buf, accent);
-    #ifdef PT4_ANDROID
-    m_gfx.drawText(424, 113, "SDL2 AUDIO 48 KHZ", accent);
-#else
-    m_gfx.drawText(424, 113, "WIN32 WAVEOUT 48 KHZ", accent);
-#endif
+    {
+        std::string bn2 = m_audio.getBackendDisplayName() + " 48 KHZ";
+        char ab2[24];
+        std::snprintf(ab2, sizeof(ab2), "%-20.20s", bn2.c_str());
+        m_gfx.drawText(424, 113, ab2, accent);
+    }
 }
 
 struct PT4PlstGad { int id, rep, x1, y1, x2, y2; };
@@ -2299,6 +2262,21 @@ void PT4UI::handlePlstGadget(int id, int x, int y, bool right) {
 }
 
 // ---- PLAYLIST & RADIO -------------------------------------------------------
+void PT4UI::setPlaylistMode(bool on) {
+    m_playlistMode = on;
+    if (m_playlistMode) m_radioMode = false;
+    m_audio.setSongLoop(!m_playlistMode && !m_radioMode);
+}
+
+void PT4UI::setRadioMode(bool on) {
+    m_radioMode = on;
+    if (m_radioMode && m_playlistMode) {
+        m_playlistMode = false;
+        playlistSave();
+    }
+    m_audio.setSongLoop(!m_playlistMode && !m_radioMode);
+}
+
 void PT4UI::playlistLoad() {
     m_playlistLoaded = true;
     m_playlist.clear();
@@ -2308,7 +2286,11 @@ void PT4UI::playlistLoad() {
     while (fgets(line, sizeof(line), f)) {
         std::string l = plstTrim(line);
         if (l.empty()) continue;
-        if (l.rfind("MODE=", 0) == 0) { m_playlistMode = (atoi(l.c_str() + 5) != 0); continue; }
+        if (l.rfind("MODE=", 0) == 0) {
+            bool wantPl = (atoi(l.c_str() + 5) != 0);
+            if (wantPl && !m_radioMode) m_playlistMode = true;
+            continue;
+        }
         if (l.rfind("TYPE=", 0) == 0) { m_playlistPlayType = std::clamp(atoi(l.c_str() + 5), 0, 2); continue; }
         if (l.rfind("PLAYING=", 0) == 0) { m_playlistPlayingIdx = atoi(l.c_str() + 8); continue; }
         PlaylistItem item;
@@ -2317,7 +2299,8 @@ void PT4UI::playlistLoad() {
         m_playlist.push_back(item);
     }
     fclose(f);
-    if (m_playlistMode) m_audio.setSongLoop(false);
+    if (m_radioMode) m_playlistMode = false;
+    m_audio.setSongLoop(!m_playlistMode && !m_radioMode);
 }
 
 void PT4UI::playlistSave() {
@@ -2331,7 +2314,6 @@ void PT4UI::playlistSave() {
 }
 
 void PT4UI::playlistAddFiles() {
-#ifndef PT4_ANDROID
     std::vector<char> buf(65536, 0);
     OPENFILENAMEA ofn;
     std::memset(&ofn, 0, sizeof(ofn));
@@ -2361,21 +2343,11 @@ void PT4UI::playlistAddFiles() {
         }
     }
     if (added > 0) {
-        m_playlistMode = true;
-        m_radioMode = false;
-        m_audio.setSongLoop(false);
+        setPlaylistMode(true);
         if (m_playlistSel < 0) m_playlistSel = 0;
         playlistSave();
         setStatusMessage(std::to_string(added) + " TRACK(S) ADDED");
     }
-#else
-    if (!m_defaultModPath.empty() && fs::is_directory(m_defaultModPath)) {
-        m_currentDir = m_defaultModPath;
-    }
-    m_diskType = 1;
-    m_screenMode = SCREEN_DISKOP;
-    setStatusMessage("SELECT MODULE IN DISK OP");
-#endif
 }
 
 void PT4UI::playlistPlayIndex(int idx) {
@@ -2388,6 +2360,7 @@ void PT4UI::playlistPlayIndex(int idx) {
         setStatusMessage("PLAYLIST LOAD ERR: " + m_playlist[idx].title);
         return;
     }
+    playlistSave();
     startPlaybackInternal(0, false);
     setStatusMessage("PLAYLIST: " + m_playlist[idx].title);
 }
@@ -2487,9 +2460,7 @@ void PT4UI::handlePlaylistClick(int x, int y, bool rightButton) {
 
     if (y <= 10) {
         if (x >= 180 && x < 268) {
-            m_playlistMode = !m_playlistMode;
-            if (m_playlistMode) m_radioMode = false;
-            m_audio.setSongLoop(!m_playlistMode && !m_radioMode);
+            setPlaylistMode(!m_playlistMode);
             playlistSave();
             setStatusMessage(m_playlistMode ? "PLAYLIST ON" : "PLAYLIST OFF");
         } else if (x >= 268) {
@@ -2506,9 +2477,8 @@ void PT4UI::handlePlaylistClick(int x, int y, bool rightButton) {
             if (!m_modulePath.empty()) {
                 m_playlist.push_back({ m_modulePath, fs::path(m_modulePath).filename().string() });
                 m_playlistSel = (int)m_playlist.size() - 1;
-                m_playlistMode = true;
-                m_radioMode = false;
-                m_audio.setSongLoop(false);
+                if (m_audio.isPlaying() || m_playlistPlayingIdx < 0) m_playlistPlayingIdx = m_playlistSel;
+                setPlaylistMode(true);
                 playlistSave();
                 setStatusMessage("CURRENT MODULE ADDED");
             } else {
@@ -2555,9 +2525,7 @@ void PT4UI::handlePlaylistClick(int x, int y, bool rightButton) {
         else if (x < 196) { m_playlistPlayType = 2; playlistSave(); setStatusMessage("MODE: RANDOM"); }
         else if (x < 258) {
             if (!m_playlist.empty()) {
-                m_playlistMode = true;
-                m_radioMode = false;
-                m_audio.setSongLoop(false);
+                setPlaylistMode(true);
                 int idx = (m_playlistSel >= 0 && m_playlistSel < (int)m_playlist.size()) ? m_playlistSel : 0;
                 playlistPlayIndex(idx);
             } else setStatusMessage("PLAYLIST IS EMPTY");
@@ -2579,9 +2547,7 @@ void PT4UI::handlePlaylistClick(int x, int y, bool rightButton) {
         int idx = m_playlistScroll + (y - 35) / 8;
         if (idx >= 0 && idx < (int)m_playlist.size()) {
             if (idx == m_playlistSel || rightButton) {
-                m_playlistMode = true;
-                m_radioMode = false;
-                m_audio.setSongLoop(false);
+                setPlaylistMode(true);
                 playlistPlayIndex(idx);
             } else {
                 m_playlistSel = idx;
@@ -2590,7 +2556,6 @@ void PT4UI::handlePlaylistClick(int x, int y, bool rightButton) {
     }
 }
 
-#ifndef PT4_ANDROID
 static std::string urlDecodeSimple(const std::string& s) {
     std::string out;
     out.reserve(s.size());
@@ -2724,29 +2689,12 @@ static bool fetchRandomFromModland(std::vector<uint8_t>& outBytes, std::string& 
     }
     return false;
 }
-#endif
 
 void PT4UI::radioNextTrack() {
     if (m_radioBusy.load()) {
         setStatusMessage("RADIO: STILL TUNING...");
         return;
     }
-#ifdef PT4_ANDROID
-    setStatusMessage("RADIO: TUNING...");
-    m_radioBusy.store(true);
-    std::thread([this]() {
-        // Android radio uses JNI download bridge
-        std::vector<uint8_t> bytes;
-        std::string fname;
-        std::string err = "RADIO FETCH FAILED";
-        extern bool pt4AndroidFetchRandomModule(std::vector<uint8_t>& outBytes, std::string& outName);
-        bool ok = pt4AndroidFetchRandomModule(bytes, fname);
-        std::lock_guard<std::mutex> lk(m_radioMutex);
-        if (ok) { m_radioBytes = std::move(bytes); m_radioFilename = fname; m_radioError.clear(); m_radioReady = true; }
-        else { m_radioError = err; m_radioReady = true; }
-        m_radioBusy.store(false);
-    }).detach();
-#else
     setStatusMessage("RADIO: TUNING...");
     m_radioBusy.store(true);
     std::thread([this]() {
@@ -2771,7 +2719,6 @@ void PT4UI::radioNextTrack() {
         m_radioReady = true;
         m_radioBusy.store(false);
     }).detach();
-#endif
 }
 
 void PT4UI::radioApplyReady() {
@@ -2785,6 +2732,7 @@ void PT4UI::radioApplyReady() {
         fname = m_radioFilename;
         err = m_radioError;
     }
+    if (!m_radioMode) return;
     if (!err.empty() || bytes.empty()) {
         setStatusMessage(err.empty() ? "RADIO: LOAD ERROR" : err);
         return;
@@ -2798,17 +2746,15 @@ void PT4UI::radioApplyReady() {
     bool keepSaved = (m_opt && m_opt->radioSaveSongs);
     std::error_code ec;
     if (keepSaved) {
-        std::string radioDir;
-#ifndef PT4_ANDROID
-        char exeBuf[MAX_PATH] = "";
-        if (GetModuleFileNameA(nullptr, exeBuf, MAX_PATH)) {
-            radioDir = (fs::path(exeBuf).parent_path() / "RADIO").string();
-        } else {
-            radioDir = "RADIO";
+        std::string radioDir = m_radioDir;
+        if (radioDir.empty()) {
+            char exeBuf[MAX_PATH] = "";
+            if (GetModuleFileNameA(nullptr, exeBuf, MAX_PATH)) {
+                radioDir = (fs::path(exeBuf).parent_path() / "RADIO").string();
+            } else {
+                radioDir = "RADIO";
+            }
         }
-#else
-        radioDir = m_baseDir.empty() ? "RADIO" : (m_baseDir + "/RADIO");
-#endif
         fs::create_directories(radioDir, ec);
         fs::path p = fs::path(radioDir) / fname;
         if (fs::exists(p, ec)) {
@@ -2834,6 +2780,7 @@ void PT4UI::radioApplyReady() {
         setStatusMessage("RADIO: UNSUPPORTED FORMAT");
         return;
     }
+    m_diskOpFileName = fname;
     startPlaybackInternal(0, false);
     setStatusMessage("RADIO: " + fname);
 }
@@ -2879,19 +2826,31 @@ static const PT4InstrBtn kInstrBtns[] = {
 static const int kInstrBtnsN = (int)(sizeof(kInstrBtns) / sizeof(kInstrBtns[0]));
 static const int kInstrRows = 11, kInstrSlots = 63;
 
-// short instrument name of a slot: the sample name, else the name of the assigned plugin
+// instrument name of a slot: the sample name, else the name of the assigned plugin.
+// A VSTi shows "plugin: preset" (the preset loaded right now, also one picked in the plugin window);
+// the automatic "VSTi:..." sample name is replaced by that, a name typed by the user is kept.
 std::string PT4UI::instrSlotName(int idx) const {
     const PT4Sample& s = m_tracker.getSample(idx);
-    std::string n = s.name;
+    std::string n(s.name, strnlen(s.name, sizeof(s.name)));
     while (!n.empty() && (n.back() == ' ' || n.back() == '_')) n.pop_back();
-    if (!n.empty()) return n;
     std::string p = PT4Vst::get().instrument(idx);
+    const bool vsti = !p.empty() && !pt4_is_internal(p);
+    if (!n.empty() && !(vsti && n.compare(0, 5, "VSTi:") == 0)) return n;
     if (p.empty()) return "";
     if (pt4_is_internal(p)) return pt4_proc_name(p);
-    size_t sl = p.find_last_of("\\/");
-    std::string f = (sl == std::string::npos) ? p : p.substr(sl + 1);
-    size_t dot = f.rfind('.');
-    return dot == std::string::npos ? f : f.substr(0, dot);
+    std::string nm = PT4Vst::get().nameOf(p);
+    std::string pr = PT4Vst::get().presetName(idx);
+    return pr.empty() ? nm : nm + ": " + pr;
+}
+
+// a name longer than the field scrolls (short pause at the start)
+std::string PT4UI::marquee(const std::string& s, int width) const {
+    if ((int)s.size() <= width || width <= 0) return s;
+    const std::string t = s + "   ";
+    const int period = (int)t.size() + 8;
+    const int k = (m_marqueeTick / 6) % period;
+    const int off = k < 8 ? 0 : k - 8;
+    return (t + t).substr((size_t)off, (size_t)width);
 }
 
 void PT4UI::renderInfoScreen() {
@@ -2952,12 +2911,12 @@ void PT4UI::renderInfoScreen() {
     std::snprintf(b, sizeof(b), "%02d  %s", sel, kind.c_str());
     field(55, "SLOT:", b);
     std::string in = instrSlotName(sel);
-    field(66, "NAME:", in.empty() ? "-" : in);
+    field(66, "NAME:", in.empty() ? "-" : marquee(in, 31));
     std::string fp = vst.trackFx(track);
     std::string fn = "-";
     if (!fp.empty()) {
         if (pt4_is_internal(fp)) fn = pt4_proc_name(fp);
-        else { size_t sl = fp.find_last_of("\\/"); fn = (sl == std::string::npos) ? fp : fp.substr(sl + 1); size_t d = fn.rfind('.'); if (d != std::string::npos) fn = fn.substr(0, d); }
+        else fn = vst.nameOf(fp);
     }
     std::snprintf(b, sizeof(b), "%02d  %s", track + 1, fn.c_str());
     field(77, "FX TRK:", b);
@@ -2979,6 +2938,7 @@ void PT4UI::renderInfoScreen() {
         std::snprintf(b, sizeof(b), "%02d", idx);
         m_gfx.drawText(322, py, b, isSel ? PT4Colors::White : PT4Colors::Cyan);
         std::string nm = instrSlotName(idx);
+        if (isSel) nm = marquee(nm, 22);
         std::snprintf(b, sizeof(b), "%-22.22s", nm.c_str());
         m_gfx.drawText(344, py, b, isSel ? PT4Colors::White : PT4Colors::Cyan);
         std::string p = vst.instrument(idx);
@@ -3124,14 +3084,14 @@ static const char* const kDiskTypeExt[6] = { ".wav", ".mod", ".song", ".trk", ".
 struct PT4DiskBtn { int id; int x1, y1, x2, y2; };
 static const PT4DiskBtn kDiskBtns[] = {
     { 0x01, 0, 0, 99, 10 },    { 0x0a, 100, 0, 199, 10 },    { 0x10, 200, 0, 259, 10 },    { 0x11, 260, 0, 319, 10 },
-    { 0x03, 0, 11, 99, 21 },   { 0x0b, 100, 11, 199, 21 },   { 0x40, 200, 11, 259, 21 },   { 0x41, 260, 11, 319, 21 },
-    { 0x05, 0, 22, 99, 32 },   { 0x0c, 100, 22, 199, 32 },   { 0x42, 200, 22, 259, 32 },   { 0x43, 260, 22, 319, 32 },
-    { 0x38, 0, 33, 99, 43 },   { 0x14, 100, 33, 199, 43 },   { 0x30, 200, 33, 259, 43 },   { 0x15, 260, 33, 319, 43 },
-    { 0x39, 0, 44, 99, 54 },   { 0x16, 100, 44, 199, 54 },   { 0x31, 200, 44, 259, 54 },   { 0x17, 260, 44, 319, 54 },
-    { 0x3a, 0, 55, 99, 65 },   { 0x18, 100, 55, 199, 65 },   { 0x32, 200, 55, 259, 65 },   { 0x19, 260, 55, 319, 65 },
-    { 0x3b, 0, 66, 99, 76 },   { 0x1a, 100, 66, 199, 76 },   { 0x33, 200, 66, 259, 76 },   { 0x1b, 260, 66, 319, 76 },
-    { 0x3c, 0, 77, 99, 87 },   { 0x1c, 100, 77, 199, 87 },   { 0x34, 200, 77, 259, 87 },   { 0x1d, 260, 77, 319, 87 },
-    { 0x06, 0, 88, 99, 98 },   { 0x1e, 100, 88, 199, 98 },   { 0x35, 200, 88, 259, 98 },   { 0x1f, 260, 88, 319, 98 },
+    { 0x06, 0, 11, 99, 21 },   { 0x0b, 100, 11, 199, 21 },   { 0x0c, 200, 11, 319, 21 },
+    { 0x16, 0, 22, 99, 32 },   { 0x42, 100, 22, 199, 32 },   { 0x43, 200, 22, 319, 32 },
+    { 0x1c, 0, 33, 99, 43 },   { 0x45, 100, 33, 199, 43 },
+    { 0x1a, 0, 44, 99, 54 },   { 0x46, 100, 44, 199, 54 },
+    { 0x38, 0, 55, 99, 65 },   { 0x30, 100, 55, 199, 65 },
+    { 0x3a, 0, 66, 99, 76 },   { 0x15, 100, 66, 199, 76 },
+    { 0x3b, 0, 77, 99, 87 },   { 0x47, 100, 77, 199, 87 },
+    { 0x39, 0, 88, 99, 98 },   { 0x44, 100, 88, 199, 98 },
     { 0x0d, 0, 99, 216, 109 }, { 0x25, 217, 99, 319, 109 },
     { 0x0e, 0, 110, 216, 120 }, { 0x09, 217, 110, 319, 120 },
 };
@@ -3161,6 +3121,7 @@ bool PT4UI::diskFilterOk(const std::string& name) const {
     if (m_diskHideInfo && !name.empty() && name[0] == '.') return false;
     const std::string& mask = m_diskMask[m_diskType];
     if (!mask.empty()) return wildMatch(mask.c_str(), name.c_str());
+    if (m_diskShowAll) return true;
     std::string ext = lowerStr(fs::path(name).extension().string());
     switch (m_diskType) {
         case 0: return ext == ".wav";
@@ -3185,37 +3146,6 @@ void PT4UI::toggleDiskOp() {
     m_screenMode = SCREEN_DISKOP;
 }
 
-#ifdef PT4_ANDROID
-void PT4UI::refreshDevices() {
-    m_devices.clear();
-    std::error_code ec;
-    auto add = [&](const char* label, const std::string& path) {
-        if (!path.empty() && fs::is_directory(path, ec)) m_devices.emplace_back(label, path);
-    };
-    add("ROOT", "/storage/emulated/0");
-    add("MUSIC", "/storage/emulated/0/Music");
-    add("DOWNL", "/storage/emulated/0/Download");
-    add("DOCS", "/storage/emulated/0/Documents");
-    add("MODS", m_defaultModPath);
-    add("SMPS", m_defaultSmpPath);
-    if (!m_baseDir.empty()) add("APP", m_baseDir + "/Modules");
-    add("SDCARD", "/sdcard");
-    add("STORAGE", "/storage");
-    if (m_devices.size() > 48) m_devices.resize(48);
-}
-
-std::string PT4UI::diskFreeText() const {
-    struct statvfs sv;
-    if (statvfs(m_currentDir.c_str(), &sv) == 0) {
-        unsigned long long mb = (unsigned long long)sv.f_bavail * (unsigned long long)sv.f_frsize / (1024ULL * 1024ULL);
-        char b[24];
-        if (mb >= 10000) std::snprintf(b, sizeof(b), "%lluG", mb / 1024ULL);
-        else std::snprintf(b, sizeof(b), "%lluM", mb);
-        return b;
-    }
-    return "?";
-}
-#else
 void PT4UI::refreshDevices() {
     m_devices.clear();
     DWORD mask = GetLogicalDrives();
@@ -3245,7 +3175,6 @@ std::string PT4UI::diskFreeText() const {
     return "?";
 }
 
-#endif
 
 static void encodeCell(const PT4Cell& cell, uint8_t* o) {
     uint16_t period = (cell.note > 0 && cell.note <= PT4_NOTE_MAX) ? pt4_note_to_period(pt4_note_fold(cell.note), 0) : 0;   // PTCF files hold classic notes
@@ -3322,6 +3251,8 @@ bool PT4UI::loadAnySongFile(const std::string& fullPath) {
         setStatusMessage(err.empty() ? "LOAD ERROR!" : err);
         return false;
     }
+    m_diskOpFileName = fs::path(fullPath).filename().string();
+    m_audio.setSongLoop(!m_playlistMode && !m_radioMode);
     if (m_tracker.hasExtSong()) {
         m_audio.setExtMixer(m_tracker.getExtMixer());
         m_tracker.getExtMixer()->playSong(0, 0);
@@ -3389,8 +3320,8 @@ void PT4UI::diskSave(int type) {
     std::string ext = (dot == std::string::npos) ? std::string() : lowerStr(base.substr(dot));
     auto withExt = [&](const char* e) { return (ext == e) ? base : (stem + e); };
 
-    // For MODULE saves without an explicit conversion extension, let the user pick the output format
-    if (type == 1 && ext != ".xmod" && ext != ".xm" && ext != ".s3m" && ext != ".it" && ext != ".mid" && ext != ".midi" && ext != ".mod") {
+    // For MODULE saves without an explicit conversion extension, use selected format or ask
+    if (type == 1 && m_diskModFormat == 0 && ext != ".xmod" && ext != ".xm" && ext != ".s3m" && ext != ".it" && ext != ".mid" && ext != ".midi" && ext != ".mod") {
         std::vector<std::string> fmts = {
             "SAVE .MOD (BAKE SF2/SYN)",
             "SAVE .XMOD (VST/SF2/FX)",
@@ -3411,10 +3342,11 @@ void PT4UI::diskSave(int type) {
         return;
     }
 
+    static const char* kModExts[7] = { ".mod", ".mod", ".xmod", ".xm", ".s3m", ".it", ".mid" };
     std::string path;
     switch (type) {
         case 0: path = withExt(".wav"); break;
-        case 1: path = (ext == ".xmod" || ext == ".xm" || ext == ".s3m" || ext == ".it" || ext == ".mid" || ext == ".midi") ? base : withExt(".mod"); break;
+        case 1: path = (m_diskModFormat > 0) ? (stem + kModExts[m_diskModFormat]) : ((ext == ".xmod" || ext == ".xm" || ext == ".s3m" || ext == ".it" || ext == ".mid" || ext == ".midi") ? base : withExt(".mod")); break;
         case 2: path = withExt(".song"); break;
         case 3: path = withExt(".trk"); break;
         case 4: path = m_diskSampIff ? (stem + ".iff") : withExt(".smp"); break;
@@ -3529,20 +3461,254 @@ void PT4UI::diskLoadPath(const std::string& fullPath) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// DISK OP catalog (as in FastTracker 3): the VSTI/VSTFX, SF2, BUILT-IN SYNTH and BUILT-IN FX buttons
+// list their items in the file list instead of opening a menu window. Click = select, click again
+// (or LOAD) = assign. SF2 files and synth categories open like folders (".." = back).
+// VSTI / VST FX: two tabs above the list. Any directory refresh leaves the catalog.
+// ---------------------------------------------------------------------------------------------
+
+int PT4UI::diskListTop() const { return (m_diskCat == 1 || m_diskCat == 2) ? 1 : 0; }
+int PT4UI::diskVisibleRows() const { return 13 - diskListTop(); }
+
+void PT4UI::diskOpenCatalog(int cat, const std::string& arg, bool keepPos) {
+    const int sample = m_tracker.getSelectedSampleIndex();
+    const int track = m_tracker.getCurrentChannel();
+    PT4Vst& v = PT4Vst::get();
+    const std::string curInst = v.instrument(sample);
+    const std::string curFx = v.trackFx(track);
+    std::vector<DiskCatItem> items;
+    auto add = [&](const std::string& label, const std::string& id, const std::string& name, int kind) {
+        DiskCatItem it; it.label = label; it.id = id; it.name = name; it.kind = kind; items.push_back(it);
+    };
+    auto mark = [](bool cur) { return std::string(cur ? "* " : "  "); };
+
+    if (cat == 1 || cat == 2) {
+        if (m_vstFolder.empty()) {
+            setStatusMessage("SET THE VST FOLDER FIRST");
+            m_pathsDialogActive = true; m_pathsEditField = 2;
+            return;
+        }
+        if (m_vstScanModal) return;
+        if (v.folder() != m_vstFolder) v.setFolder(m_vstFolder);
+        v.scan(false);
+        std::vector<PT4VstInfo> all = v.plugins();
+        m_diskVstTab = cat;
+        int ni = 0, nf = 0;
+        for (const PT4VstInfo& p : all) (p.synth ? ni : nf)++;
+        m_diskVstCount[0] = ni; m_diskVstCount[1] = nf;
+        const std::string& cur = (cat == 1) ? curInst : curFx;
+        add(cat == 1 ? "  NONE (REMOVE VSTI)" : "  NONE (REMOVE VST FX)", "", "", 5);
+        for (const PT4VstInfo& p : all) {
+            if (p.synth != (cat == 1)) continue;
+            add(mark(cur == p.id()) + (p.kind == 2 ? "[VST3] " : "") + p.name, p.id(), p.name, 0);
+        }
+        add("  RESCAN PLUGINS...", "", "", 4);
+        if (all.empty()) startVstScan(); // never scanned: the list is filled when the scan window closes
+    } else if (cat == 3) {
+        std::vector<std::string> found = scanSf2Files();
+        if (found.empty()) {
+            setStatusMessage("SET SF2 FOLDER IN PATHS OR LOAD .SF2 IN DISK OP");
+            m_pathsDialogActive = true; m_pathsEditField = 3;
+            return;
+        }
+        add("  NONE (REMOVE INSTRUMENT)", "", "", 5);
+        for (const std::string& f : found) {
+            bool cur = curInst.compare(0, 4 + f.size(), "sf2:" + f) == 0;
+            add(mark(cur) + fs::path(f).stem().string(), f, "", 1);
+        }
+    } else if (cat == 4) {
+        std::vector<PT4Sf2Preset> list;
+        if (!pt4_sf2_list(arg, list) || list.empty()) { setStatusMessage("NOT A VALID SOUNDFONT (SF2)"); return; }
+        add("..", "", "", 2);
+        for (const PT4Sf2Preset& p : list) {
+            std::string id = "sf2:" + arg + "#" + std::to_string(p.bank) + "#" + std::to_string(p.preset);
+            char b[16]; std::snprintf(b, sizeof(b), "%03d ", p.preset);
+            add(mark(curInst == id) + (p.bank ? "B" + std::to_string(p.bank) + ":" : std::string()) + b + p.name, id, "SF2:" + p.name, 0);
+        }
+    } else if (cat == 5) {
+        add("  NONE (REMOVE INSTRUMENT)", "", "", 5);
+        const int n = pt4_synth_count();
+        std::vector<std::string> cats;
+        for (int i = 0; i < n; ++i) {
+            std::string c = pt4_synth_category(i);
+            if (std::find(cats.begin(), cats.end(), c) == cats.end()) cats.push_back(c);
+        }
+        for (const std::string& c : cats) {
+            int cnt = 0; bool cur = false;
+            for (int i = 0; i < n; ++i)
+                if (c == pt4_synth_category(i)) { ++cnt; if (curInst == "synth:" + std::to_string(i)) cur = true; }
+            add(mark(cur) + c + " (" + std::to_string(cnt) + ")", c, "", 1);
+        }
+    } else if (cat == 6) {
+        add("..", "", "", 2);
+        const int n = pt4_synth_count();
+        for (int i = 0; i < n; ++i) {
+            if (arg != pt4_synth_category(i)) continue;
+            std::string id = "synth:" + std::to_string(i);
+            add(mark(curInst == id) + pt4_synth_name(i), id, std::string("SYN:") + pt4_synth_name(i), 0);
+        }
+    } else if (cat == 7) {
+        add("  NONE (REMOVE FX)", "", "", 5);
+        for (int i = 0; i < pt4_fx_count(); ++i) {
+            std::string id = "fx:" + std::to_string(i);
+            add(mark(curFx == id) + pt4_fx_name(i), id, pt4_fx_name(i), 0);
+        }
+    } else {
+        return;
+    }
+
+    const bool same = keepPos && m_diskCat == cat && m_diskCatArg == arg;
+    const int oldSel = m_diskOpSelected, oldScroll = m_diskOpScroll;
+    m_diskOpEditingFile = false;
+    m_diskCat = cat;
+    m_diskCatArg = arg;
+    m_diskCatItems = items;
+    m_diskOpFiles.clear();
+    m_diskOpIsDir.clear();
+    for (const DiskCatItem& it : items) {
+        m_diskOpFiles.push_back(it.label);
+        m_diskOpIsDir.push_back(it.kind == 1 || it.kind == 2);
+    }
+    if (same) {
+        m_diskOpSelected = std::clamp(oldSel, -1, (int)items.size() - 1);
+        m_diskOpScroll = std::clamp(oldScroll, 0, std::max(0, (int)items.size() - diskVisibleRows()));
+    } else {
+        m_diskOpSelected = -1;
+        m_diskOpScroll = 0;
+        // show the current assignment
+        for (size_t i = 0; i < items.size(); ++i)
+            if (items[i].label.compare(0, 2, "* ") == 0) {
+                m_diskOpSelected = (int)i;
+                m_diskOpScroll = std::clamp((int)i - 4, 0, std::max(0, (int)items.size() - diskVisibleRows()));
+                break;
+            }
+    }
+}
+
+void PT4UI::diskCloseCatalog() {
+    if (!m_diskCat) return;
+    m_diskCat = 0;
+    m_diskCatArg.clear();
+    m_diskCatItems.clear();
+    m_diskOpSelected = 0; m_diskOpScroll = 0;
+    refreshDiskOpFiles();
+}
+
+void PT4UI::diskCatalogBack() {
+    if (m_diskCat == 4) { diskOpenCatalog(3); return; }
+    if (m_diskCat == 6) { diskOpenCatalog(5); return; }
+    diskCloseCatalog();
+}
+
+void PT4UI::diskCatalogApply(int idx) {
+    if (idx < 0 || idx >= (int)m_diskCatItems.size()) return;
+    const DiskCatItem it = m_diskCatItems[(size_t)idx];
+    const int sample = m_tracker.getSelectedSampleIndex();
+    const int track = m_tracker.getCurrentChannel();
+    if (it.kind == 2) { diskCatalogBack(); return; }
+    if (it.kind == 1) { diskOpenCatalog(m_diskCat == 3 ? 4 : 6, it.id); return; }
+    if (it.kind == 4) { startVstScan(); return; }
+    const bool fx = (m_diskCat == 2 || m_diskCat == 7);
+    if (it.kind == 5) { // NONE
+        if (fx) assignFx(track, "", ""); else assignInstrument(sample, "", "");
+    } else if (m_diskCat == 1) {
+        assignInstrument(sample, it.id, "VSTi:" + it.name);
+    } else if (fx) {
+        assignFx(track, it.id, it.name);
+    } else {
+        assignInstrument(sample, it.id, it.name);
+    }
+    diskOpenCatalog(m_diskCat, m_diskCatArg, true); // update the "*" marks
+    m_diskOpSelected = idx;
+}
+
+void PT4UI::diskCatalogClick(int row, int x, bool right) {
+    if (diskListTop() && row == 0) { // VSTI / VST FX tabs
+        int tab = (x < 472) ? 1 : 2;
+        if (tab != m_diskCat) diskOpenCatalog(tab);
+        return;
+    }
+    int clicked = m_diskOpScroll + row - diskListTop();
+    if (clicked < 0 || clicked >= (int)m_diskCatItems.size()) return;
+    const int kind = m_diskCatItems[(size_t)clicked].kind;
+    if (kind == 1 || kind == 2 || kind == 4) { m_diskOpSelected = clicked; diskCatalogApply(clicked); return; }
+    if (clicked == m_diskOpSelected || right) { diskCatalogApply(clicked); return; }
+    m_diskOpSelected = clicked;
+    setStatusMessage("CLICK AGAIN (OR LOAD) TO ASSIGN");
+}
+
+void PT4UI::diskCatalogButton(int cat, bool right) {
+    const int sample = m_tracker.getSelectedSampleIndex();
+    const int track = m_tracker.getCurrentChannel();
+    if (right) { // right click on the button: remove
+        if (cat == 1 || cat == 2) {
+            int tab = (m_diskCat == 1 || m_diskCat == 2) ? m_diskCat : m_diskVstTab;
+            if (tab == 2) assignFx(track, "", ""); else assignInstrument(sample, "", "");
+        } else if (cat == 7) assignFx(track, "", "");
+        else assignInstrument(sample, "", "");
+        if (m_diskCat) diskOpenCatalog(m_diskCat, m_diskCatArg, true);
+        return;
+    }
+    // the same button again: back to the files
+    const bool inVst = (m_diskCat == 1 || m_diskCat == 2);
+    if ((cat == 1 && inVst) || (cat == 3 && (m_diskCat == 3 || m_diskCat == 4)) ||
+        (cat == 5 && (m_diskCat == 5 || m_diskCat == 6)) || (cat == 7 && m_diskCat == 7)) {
+        diskCloseCatalog();
+        return;
+    }
+    if (cat == 3 && !m_diskCat && m_diskOpSelected >= 0 && m_diskOpSelected < (int)m_diskOpFiles.size() &&
+        !m_diskOpIsDir[(size_t)m_diskOpSelected]) { // a .sf2 file selected in the file list: its presets
+        std::string full = (fs::path(m_currentDir) / m_diskOpFiles[(size_t)m_diskOpSelected]).string();
+        if (lowerStr(fs::path(full).extension().string()) == ".sf2") { diskOpenCatalog(4, full); return; }
+    }
+    if (cat == 1) cat = m_diskVstTab;
+    diskOpenCatalog(cat);
+}
+
 void PT4UI::handleDiskGadget(int id, int x, int y, bool right) {
+    if (m_diskCat) {
+        switch (id) {
+            case 0x20: case 0x21: case 0x22: case 0x25: case 0x26: case 0x30: case 0x11:
+            case 0x38: case 0x39: case 0x3a: case 0x3b: case 0x3c:
+            case 0x01: case 0x0f: case 0x05: case 0x06: case 0x47:
+                break;
+            default:
+                diskCloseCatalog(); // any other DISK OP button works on the files again
+                break;
+        }
+    }
     switch (id) {
         case 0x01: case 0x0f:
             m_diskOpEditingFile = false;
             m_screenMode = SCREEN_TRACKER;
             setStatusMessage("ALL RIGHT");
             return;
-        case 0x03: m_diskSampIff = !m_diskSampIff; setStatusMessage(m_diskSampIff ? "SAMPLE FORMAT: IFF 8SVX" : "SAMPLE FORMAT: RAW"); return;
+        case 0x03: case 0x46: {
+            static const char* kModFmtNames[7] = { "ASK", "MOD", "XMOD", "XM", "S3M", "IT", "MID" };
+            if (m_diskType == 1) {
+                m_diskModFormat = right ? ((m_diskModFormat + 6) % 7) : ((m_diskModFormat + 1) % 7);
+                setStatusMessage(std::string("MODULE FORMAT: ") + kModFmtNames[m_diskModFormat]);
+            } else if (m_diskType == 4) {
+                m_diskSampIff = !m_diskSampIff;
+                setStatusMessage(m_diskSampIff ? "SAMPLE FORMAT: IFF 8SVX" : "SAMPLE FORMAT: RAW");
+            } else if (m_diskType == 3 || m_diskType == 5) {
+                m_diskType = (m_diskType == 3) ? 5 : 3;
+                m_diskOpSelected = 0; m_diskOpScroll = 0; refreshDiskOpFiles();
+                setStatusMessage(m_diskType == 3 ? "FORMAT: TRACK (.TRK)" : "FORMAT: PATTERN (.PAT)");
+            } else if (m_diskType == 0) {
+                setStatusMessage("WAV FORMAT: PCM 16-BIT");
+            } else if (m_diskType == 2) {
+                setStatusMessage("SONG FORMAT: .SONG");
+            }
+            return;
+        }
         case 0x05: m_infoModal = !m_infoModal; return;
         case 0x06:
             if (right) {
                 openConfirm("RESET ALL PATHS?", [this](bool ok) {
                     if (!ok) return;
-                    m_defaultModPath = "Modules"; m_defaultSmpPath = "Samples"; m_vstFolder.clear();
+                    m_defaultModPath = "Modules"; m_defaultSmpPath = "Samples"; m_vstFolder.clear(); m_radioDir.clear(); m_trkPatDir.clear();
                     PT4Vst::get().setFolder("");
                     saveDefaultPaths();
                     if (fs::exists(m_defaultModPath)) m_currentDir = fs::absolute(m_defaultModPath).string();
@@ -3553,12 +3719,11 @@ void PT4UI::handleDiskGadget(int id, int x, int y, bool right) {
                 m_pathsDialogActive = true; m_pathsEditField = -1;
             }
             return;
-        // LOAD INSTRUMENT buttons (right click = remove the instrument / fx again)
-        case 0x38: diskLoadInstrument(1, right); return;  // VSTi
-        case 0x39: diskLoadInstrument(2, right); return;  // SF2
-        case 0x3a: diskLoadInstrument(3, right); return;  // built-in synth
-        case 0x3b: diskLoadInstrument(4, right); return;  // built-in FX
-        case 0x3c: diskLoadInstrument(5, right); return;  // VST FX
+        case 0x38: diskCatalogButton(1, right); return;  // VSTI / VST FX (two tabs in the list)
+        case 0x39: diskCatalogButton(3, right); return;  // SF2 files -> presets
+        case 0x3a: diskCatalogButton(5, right); return;  // built-in synth: categories -> presets
+        case 0x3b: diskCatalogButton(7, right); return;  // built-in FX
+        case 0x3c: diskCatalogButton(2, right); return;  // VST FX
         // quick directories
         case 0x40: case 0x41: case 0x42: {
             std::string d;
@@ -3574,8 +3739,31 @@ void PT4UI::handleDiskGadget(int id, int x, int y, bool right) {
             return;
         }
         case 0x43: diskDevicesMenu(); return;
-        case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35:
-            diskLoadSelected(id - 0x30);
+        case 0x44: {
+            std::string radioDir = m_radioDir;
+            if (radioDir.empty()) {
+                char exeBuf[MAX_PATH] = "";
+                if (GetModuleFileNameA(nullptr, exeBuf, MAX_PATH))
+                    radioDir = (fs::path(exeBuf).parent_path() / "RADIO").string();
+                else
+                    radioDir = "RADIO";
+            }
+            std::error_code ec;
+            if (fs::is_directory(radioDir, ec)) {
+                m_currentDir = fs::absolute(radioDir).lexically_normal().string();
+                m_diskOpSelected = 0; m_diskOpScroll = 0; refreshDiskOpFiles();
+                setStatusMessage("DIR: RADIO");
+            } else setStatusMessage("RADIO DIR NOT FOUND");
+            return;
+        }
+        case 0x45:
+            m_diskShowAll = !m_diskShowAll;
+            m_diskOpSelected = 0; m_diskOpScroll = 0; refreshDiskOpFiles();
+            setStatusMessage(m_diskShowAll ? "SHOWING ALL FILES" : "FILTERED BY TYPE");
+            return;
+        case 0x30:
+            if (m_diskCat) { diskCatalogApply(m_diskOpSelected); return; }
+            diskLoadSelected(m_diskType);
             return;
         case 0x09:
             openPrompt("FILE MASK (E.G. *.MOD)", m_diskMask[m_diskType], 7, false, [this](const std::string& t) { m_diskMask[m_diskType] = t; refreshDiskOpFiles(); });
@@ -3618,18 +3806,37 @@ void PT4UI::handleDiskGadget(int id, int x, int y, bool right) {
             openPrompt("FILE NAME", m_diskOpFileName, 60, false, [this](const std::string& t) { m_diskOpFileName = t; });
             return;
         case 0x10: refreshDiskOpFiles(); setStatusMessage("DIR REFRESHED"); return;
-        case 0x11: diskGoParent(); return;
-        case 0x14: case 0x16: case 0x18: case 0x1a: case 0x1c: case 0x1e:
+        case 0x11: if (m_diskCat) diskCatalogBack(); else diskGoParent(); return;
+        case 0x14: case 0x16: case 0x18: case 0x1c: case 0x1e: {
             m_diskType = (id - 0x14) / 2;
+            std::string targetDir = (m_diskType == 0 || m_diskType == 4) ? m_defaultSmpPath : m_defaultModPath;
+            std::error_code ec;
+            if (!targetDir.empty() && fs::is_directory(targetDir, ec)) {
+                m_currentDir = fs::absolute(targetDir).lexically_normal().string();
+            }
             m_diskOpSelected = 0; m_diskOpScroll = 0; refreshDiskOpFiles();
             setStatusMessage(std::string("FILE TYPE: ") + kDiskTypeNames[m_diskType]);
             return;
-        case 0x15: case 0x17: case 0x19: case 0x1b: case 0x1d: case 0x1f:
-            m_diskType = (id - 0x15) / 2;
+        }
+        case 0x1a: {
+            m_diskType = (m_diskType == 3) ? 5 : 3;
+            std::string targetDir = !m_trkPatDir.empty() ? m_trkPatDir : m_defaultModPath;
+            std::error_code ec;
+            if (!targetDir.empty() && fs::is_directory(targetDir, ec)) {
+                m_currentDir = fs::absolute(targetDir).lexically_normal().string();
+            }
+            m_diskOpSelected = 0; m_diskOpScroll = 0; refreshDiskOpFiles();
+            setStatusMessage(m_diskType == 3 ? "FILE TYPE: TRACK" : "FILE TYPE: PATTERN");
+            return;
+        }
+        case 0x47:
+            diskSave(0);
+            return;
+        case 0x15:
             diskSave(m_diskType);
             return;
         case 0x20: if (m_diskOpScroll > 0) --m_diskOpScroll; return;
-        case 0x22: { int maxScroll = std::max(0, (int)m_diskOpFiles.size() - 13); if (m_diskOpScroll < maxScroll) ++m_diskOpScroll; return; }
+        case 0x22: { int maxScroll = std::max(0, (int)m_diskOpFiles.size() - diskVisibleRows()); if (m_diskOpScroll < maxScroll) ++m_diskOpScroll; return; }
         case 0x21: // red scroll bar: click / drag the knob
             m_diskSbDrag = true;
             diskScrollFromY(y);
@@ -3638,6 +3845,7 @@ void PT4UI::handleDiskGadget(int id, int x, int y, bool right) {
         case 0x26: {
             m_diskOpEditingFile = false;
             if (y < 14) return;
+            if (m_diskCat) { diskCatalogClick((y - 14) / 8, x, right); return; }
             int clicked = m_diskOpScroll + (y - 14) / 8;
             if (clicked < 0 || clicked >= (int)m_diskOpFiles.size()) return;
             if (m_diskOpFiles[clicked] == "..") { // first click selects, double click (or right click) = PARENT
@@ -3672,10 +3880,11 @@ void PT4UI::handleDiskGadget(int id, int x, int y, bool right) {
 
 void PT4UI::diskScrollFromY(int y) {
     int total = (int)m_diskOpFiles.size();
-    int maxScroll = std::max(0, total - 13);
+    const int rows = diskVisibleRows();
+    int maxScroll = std::max(0, total - rows);
     if (maxScroll == 0) { m_diskOpScroll = 0; return; }
     const int trackY = 22, trackH = 87;
-    int knobH = std::max(10, trackH * 13 / total);
+    int knobH = std::max(10, trackH * rows / total);
     int span = std::max(1, trackH - knobH);
     int pos = std::clamp(y - trackY - knobH / 2, 0, span);
     m_diskOpScroll = std::clamp((pos * maxScroll + span / 2) / span, 0, maxScroll);
@@ -3736,12 +3945,8 @@ void PT4UI::diskLoadInstrument(int kind, bool remove) {
     }
     switch (kind) {
         case 1:
-#ifdef PT4_ANDROID
-            setStatusMessage("VST PLUGINS ARE WINDOWS ONLY");
-#else
             if (selExt == ".dll") assignInstrument(sample, selFull, "VSTi:" + fs::path(selFull).stem().string());
             else openVstPluginMenu(1);
-#endif
             break;
         case 2:
             if (selExt == ".sf2") openSf2PresetMenu(selFull, sample);
@@ -3750,12 +3955,8 @@ void PT4UI::diskLoadInstrument(int kind, bool remove) {
         case 3: openSynthMenu(sample); break;
         case 4: openBuiltinFxMenu(track); break;
         default:
-#ifdef PT4_ANDROID
-            setStatusMessage("VST PLUGINS ARE WINDOWS ONLY");
-#else
             if (selExt == ".dll") assignFx(track, selFull, fs::path(selFull).stem().string());
             else openVstPluginMenu(2);
-#endif
             break;
     }
 }
@@ -3790,6 +3991,13 @@ void PT4UI::renderDiskOpScreen() {
     uint32_t dark = m_gfx.getPaletteColor(0);
     uint32_t accent = m_gfx.getPaletteColor(3);
 
+    // Clean empty area on the right side of the left panel (x = 200..319, y = 33..98)
+    m_gfx.fillRect(200, 33, 120, 66, mid);
+    m_gfx.drawLine(200, 33, 319, 33, fg);
+    m_gfx.drawLine(200, 33, 200, 98, fg);
+    m_gfx.drawLine(200, 98, 319, 98, dark);
+    m_gfx.drawLine(319, 33, 319, 98, dark);
+
     // The left half (x = 0..319) is redrawn as a refactored button grid (see kDiskBtns)
     auto label = [&](const PT4DiskBtn& g, const char* txt, int dx = 4) { m_gfx.drawTextBold(g.x1 + dx, g.y1 + 2, txt); };
     auto center = [&](const PT4DiskBtn& g, const char* txt) {
@@ -3816,17 +4024,53 @@ void PT4UI::renderDiskOpScreen() {
             case 0x41: center(g, "SMPS"); break;
             case 0x42: center(g, "HOME"); break;
             case 0x43: center(g, "DEVICES"); break;
-            case 0x03: label(g, "SAMPFORM:"); m_gfx.drawText(g.x1 + 68, g.y1 + 3, m_diskSampIff ? "IFF" : "RAW", accent); break;
+            case 0x44: center(g, "RADIO"); break;
+            case 0x45:
+                center(g, m_diskShowAll ? "ALL ON" : "FILTER");
+                if (m_diskShowAll) m_gfx.invertRect(g.x1 + 1, g.y1 + 1, w - 2, h - 2);
+                break;
+            case 0x46: {
+                static const char* kModFmtNames[7] = { "ASK", "MOD", "XMOD", "XM", "S3M", "IT", "MID" };
+                const char* fmt = "PCM16";
+                if (m_diskType == 1) fmt = kModFmtNames[m_diskModFormat];
+                else if (m_diskType == 2) fmt = "SONG";
+                else if (m_diskType == 3) fmt = "TRCK";
+                else if (m_diskType == 4) fmt = m_diskSampIff ? "IFF" : "RAW";
+                else if (m_diskType == 5) fmt = "PATT";
+                label(g, "FORMAT:");
+                m_gfx.drawText(g.x1 + 56, g.y1 + 3, fmt, accent);
+                break;
+            }
             case 0x05: center(g, m_infoModal ? "HIDE INFO" : "SHOW INFO"); break;
-            case 0x06: center(g, "PATHS"); break;
-            case 0x38: center(g, "LOAD VSTI"); break;
-            case 0x39: center(g, "LOAD SF2"); break;
-            case 0x3a: center(g, "LOAD SYNTH"); break;
-            case 0x3b: center(g, "LOAD FX"); break;
-            case 0x3c: center(g, "LOAD VST FX"); break;
+            case 0x06: center(g, "SET PATHS"); break;
+            case 0x16:
+                center(g, "MODULE");
+                if (m_diskType == 1) m_gfx.invertRect(g.x1 + 1, g.y1 + 1, w - 2, h - 2);
+                break;
+            case 0x1c:
+                center(g, "INSTR/SAMPLES");
+                if (m_diskType == 4) m_gfx.invertRect(g.x1 + 1, g.y1 + 1, w - 2, h - 2);
+                break;
+            case 0x1a:
+                center(g, "TRACK/PATTERN");
+                if (m_diskType == 3 || m_diskType == 5) m_gfx.invertRect(g.x1 + 1, g.y1 + 1, w - 2, h - 2);
+                break;
+            case 0x38: center(g, "VSTI/VSTFX"); break;
+            case 0x39: center(g, "SF2"); break;
+            case 0x3a: center(g, "BUILT-IN SYNTH"); break;
+            case 0x3b: center(g, "BUILT-IN FX"); break;
+            case 0x47: center(g, "RENDER"); break;
             case 0x0d: {
                 label(g, "PATH:", 2);
                 std::string dirShow = m_currentDir;
+                if (m_diskCat) { // catalog: what the list shows and where it goes
+                    static const char* kT[8] = { "", "VSTI", "VST FX", "SF2", "SF2", "SYNTH", "SYNTH", "FX" };
+                    const bool fxCat = (m_diskCat == 2 || m_diskCat == 7);
+                    dirShow = std::string(kT[m_diskCat]) + (fxCat ? " TRK " + std::to_string(m_tracker.getCurrentChannel() + 1)
+                                                                  : " S" + std::to_string(m_tracker.getSelectedSampleIndex()));
+                    if (m_diskCat == 4) dirShow += " " + fs::path(m_diskCatArg).stem().string();
+                    if (m_diskCat == 6) dirShow += " " + m_diskCatArg;
+                }
                 if (dirShow.size() > 20) dirShow = "..." + dirShow.substr(dirShow.size() - 17);
                 std::snprintf(b, sizeof(b), "%-20.20s", dirShow.c_str());
                 m_gfx.drawText(40, g.y1 + 3, b, accent);
@@ -3835,6 +4079,13 @@ void PT4UI::renderDiskOpScreen() {
             case 0x0e: {
                 label(g, "FILE:", 2);
                 std::string fileShow = m_diskOpFileName;
+                if (m_diskCat) {
+                    fileShow.clear();
+                    if (m_diskOpSelected >= 0 && m_diskOpSelected < (int)m_diskCatItems.size()) {
+                        fileShow = m_diskCatItems[(size_t)m_diskOpSelected].label;
+                        if (fileShow.size() > 2 && (fileShow[0] == '*' || fileShow[0] == ' ') && fileShow[1] == ' ') fileShow = fileShow.substr(2);
+                    }
+                }
                 if (fileShow.size() > 20) fileShow = fileShow.substr(0, 20);
                 std::snprintf(b, sizeof(b), "%-20.20s", fileShow.c_str());
                 m_gfx.drawText(40, g.y1 + 3, b, accent);
@@ -3858,27 +4109,49 @@ void PT4UI::renderDiskOpScreen() {
                     std::snprintf(b, sizeof(b), "%s%s", t == m_diskType ? "> " : "  ", nm.c_str());
                     label(g, b, 6);
                     if (t == m_diskType) m_gfx.invertRect(g.x1 + 1, g.y1 + 1, w - 2, h - 2);
-                } else if (g.id >= 0x15 && g.id <= 0x1f) center(g, "SAVE");
-                else if (g.id >= 0x30 && g.id <= 0x35) center(g, "LOAD");
+                } else if (g.id == 0x15) center(g, "SAVE");
+                else if (g.id == 0x30) center(g, "LOAD");
                 break;
         }
     }
 
     // file list (black box x = 322..622, y = 14..118)
-    int maxVisible = 13;
+    const int listTop = diskListTop();
+    int maxVisible = diskVisibleRows();
     int maxScroll = std::max(0, (int)m_diskOpFiles.size() - maxVisible);
     m_diskOpScroll = std::clamp(m_diskOpScroll, 0, maxScroll);
+    if (listTop) { // VSTI / VST FX tabs (fixed above the list)
+        for (int t = 0; t < 2; ++t) {
+            const int tx = t == 0 ? 322 : 472, tw = 149;
+            const bool act = (m_diskCat == t + 1);
+            if (act) m_gfx.fillRect(tx, 13, tw, 8, accent);
+            else m_gfx.drawRect(tx, 13, tw, 8, accent);
+            char tb[32];
+            std::snprintf(tb, sizeof(tb), "%s (%d)", t == 0 ? "VSTI" : "VST FX", m_diskVstCount[t]);
+            m_gfx.drawText(tx + (tw - (int)std::strlen(tb) * 8) / 2, 14, tb, act ? PT4Colors::White : PT4Colors::Cyan);
+        }
+    }
     for (int i = 0; i < maxVisible && (m_diskOpScroll + i) < (int)m_diskOpFiles.size(); ++i) {
         int idx = m_diskOpScroll + i;
-        int py = 14 + i * 8;
+        int py = 14 + (i + listTop) * 8;
         bool isSel = (idx == m_diskOpSelected);
         bool isDir = (idx < (int)m_diskOpIsDir.size() && m_diskOpIsDir[idx]);
         if (isSel) m_gfx.fillRect(321, py - 1, 301, 8, accent);
-        std::string label = (isDir && m_diskOpFiles[idx] == "..") ? std::string("[DIR] ..  (PARENT)")
-                          : isDir ? ("[DIR] " + m_diskOpFiles[idx]) : m_diskOpFiles[idx];
+        std::string label;
+        uint32_t col;
+        if (m_diskCat) {
+            const int kind = idx < (int)m_diskCatItems.size() ? m_diskCatItems[(size_t)idx].kind : 0;
+            if (kind == 2) label = "<< BACK";
+            else if (kind == 1) label = m_diskOpFiles[idx] + "  >>";
+            else label = m_diskOpFiles[idx];
+            col = isSel ? PT4Colors::White : (kind == 1 || kind == 2 ? PT4Colors::Yellow : (kind >= 4 ? 0xFFB0B0B0 : PT4Colors::Cyan));
+        } else {
+            label = (isDir && m_diskOpFiles[idx] == "..") ? std::string("[DIR] ..  (PARENT)")
+                  : isDir ? ("[DIR] " + m_diskOpFiles[idx]) : m_diskOpFiles[idx];
+            col = isSel ? PT4Colors::White : (isDir ? PT4Colors::Yellow : PT4Colors::Cyan);
+        }
         char clip[40];
         std::snprintf(clip, sizeof(clip), "%-36.36s", label.c_str());
-        uint32_t col = isSel ? PT4Colors::White : (isDir ? PT4Colors::Yellow : PT4Colors::Cyan);
         m_gfx.drawText(324, py, clip, col);
     }
 
@@ -3893,6 +4166,137 @@ void PT4UI::renderDiskOpScreen() {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// VST plugin scan window (same layout as FastTracker 3's): the scan runs on its own thread, every
+// file is tried in a child process, the window shows the progress, the file being tried and a log.
+// ---------------------------------------------------------------------------------------------
+static const int kScanW = 640, kScanH = 300;
+
+void PT4UI::startVstScan() {
+    if (m_vstScanModal) return;
+    PT4Vst::get().setFolder(m_vstFolder);
+    m_vstScan = std::make_shared<VstScanUi>();
+    m_vstScanModal = true;
+    std::shared_ptr<VstScanUi> ui = m_vstScan;
+    std::thread([ui]() {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        std::vector<PT4VstInfo> added;
+        PT4Vst& v = PT4Vst::get();
+        v.scan(true, [&](const PT4Vst::ScanEvent& ev) {
+            std::lock_guard<std::mutex> lk(ui->mu);
+            ui->index = ev.index + (ev.result.empty() ? 0 : 1);
+            ui->total = ev.total;
+            std::string name = fs::path(ev.file).filename().string();
+            if (ev.result.empty()) { ui->current = name; return; }
+            char num[32];
+            std::snprintf(num, sizeof(num), "[%d/%d] ", ev.index + 1, ev.total);
+            ui->lines.push_back(num + name + "  -  " + ev.result);
+            while (ui->lines.size() > 300) ui->lines.pop_front();
+        }, &added);
+        std::lock_guard<std::mutex> lk(ui->mu);
+        ui->summary = v.scanSummary();
+        ui->added = (int)added.size();
+        for (const PT4VstInfo& p : added) {
+            (p.synth ? ui->addedInst : ui->addedFx)++;
+            if (p.kind == 2) ui->addedVst3++;
+            if (p.name.find("(32-bit)") != std::string::npos) ui->added32++;
+            if (ui->addedNames.size() < 400) ui->addedNames += (ui->addedNames.empty() ? "" : ", ") + p.name;
+        }
+        ui->current.clear();
+        ui->finished = true;
+        CoUninitialize();
+    }).detach();
+}
+
+bool PT4UI::vstScanMouse(int x, int y) {
+    if (!m_vstScan || !m_vstScan->finished) return true; // clicks wait for the scan
+    int bx = (PT4_SCREEN_WIDTH - kScanW) / 2, by = (PT4_SCREEN_HEIGHT - kScanH) / 2;
+    int cx = bx + (kScanW - 90) / 2, cy = by + kScanH - 22;
+    if (x >= cx && x < cx + 90 && y >= cy && y < cy + 16) {
+        m_vstScanModal = false;
+        setStatusMessage("VST: " + m_vstScan->summary);
+        if (m_diskCat == 1 || m_diskCat == 2) diskOpenCatalog(m_diskCat, "", true);
+    }
+    return true;
+}
+
+bool PT4UI::vstScanKey(int vkCode) {
+    if (m_vstScan && m_vstScan->finished && (vkCode == VK_ESCAPE || vkCode == VK_RETURN)) {
+        m_vstScanModal = false;
+        setStatusMessage("VST: " + m_vstScan->summary);
+        if (m_diskCat == 1 || m_diskCat == 2) diskOpenCatalog(m_diskCat, "", true);
+    }
+    return true;
+}
+
+void PT4UI::renderVstScanModal() {
+    if (!m_vstScan) return;
+    uint32_t mid = m_gfx.getPaletteColor(2);
+    uint32_t fg = m_gfx.getPaletteColor(1);
+    uint32_t dark = m_gfx.getPaletteColor(0);
+    const int bx = (PT4_SCREEN_WIDTH - kScanW) / 2, by = (PT4_SCREEN_HEIGHT - kScanH) / 2;
+    auto bevel = [&](int x, int y, int w, int h, bool sunk) {
+        m_gfx.drawLine(x, y, x + w - 1, y, sunk ? dark : fg);
+        m_gfx.drawLine(x, y, x, y + h - 1, sunk ? dark : fg);
+        m_gfx.drawLine(x, y + h - 1, x + w - 1, y + h - 1, sunk ? fg : dark);
+        m_gfx.drawLine(x + w - 1, y, x + w - 1, y + h - 1, sunk ? fg : dark);
+    };
+    m_gfx.fillRect(bx, by, kScanW, kScanH, mid);
+    bevel(bx, by, kScanW, kScanH, false);
+    const bool fin = m_vstScan->finished;
+    m_gfx.fillRect(bx + 2, by + 2, kScanW - 4, 12, 0xFF2A3640);
+    m_gfx.drawText(bx + 8, by + 4, fin ? "VST PLUGIN SCAN - FINISHED" : "VST PLUGIN SCAN - VST2 (64/32-BIT) / VST3", PT4Colors::White);
+
+    std::lock_guard<std::mutex> lk(m_vstScan->mu);
+    const int tot = m_vstScan->total, idx = m_vstScan->index;
+    // progress bar
+    const int px = bx + 8, py = by + 20, pw = kScanW - 16, ph = 12;
+    m_gfx.fillRect(px, py, pw, ph, 0xFF0A0E10);
+    bevel(px, py, pw, ph, true);
+    const float pct = fin ? 1.0f : (tot > 0 ? (float)idx / (float)tot : 0.0f);
+    if (pct > 0.0f) m_gfx.fillRect(px + 1, py + 1, std::max(2, (int)((pw - 2) * pct)), ph - 2, fin ? 0xFF48B060 : 0xFFA86E40);
+    char pb[48];
+    std::snprintf(pb, sizeof(pb), "%d / %d  (%d%%)", std::min(idx, tot), tot, (int)(pct * 100.0f));
+    m_gfx.drawText(px + (pw - (int)std::strlen(pb) * 8) / 2, py + 2, pb, PT4Colors::White);
+
+    const int maxC = (kScanW - 20) / 8;
+    auto clip = [](std::string t, int n) {
+        for (char& c : t) c = (char)toupper((unsigned char)c);
+        if ((int)t.size() > n) t = t.substr(0, (size_t)std::max(0, n - 2)) + "..";
+        return t;
+    };
+    m_gfx.drawText(bx + 8, by + 37, clip(fin ? std::string("DONE.") : "TRYING: " + m_vstScan->current, maxC), PT4Colors::Yellow);
+
+    // log box (newest line at the bottom)
+    const int lx = bx + 8, ly = by + 50, lw = kScanW - 16, lh = fin ? 176 : 238;
+    m_gfx.fillRect(lx, ly, lw, lh, 0xFF080C0E);
+    bevel(lx, ly, lw, lh, true);
+    const int rowsFit = (lh - 4) / 10;
+    const int n = (int)m_vstScan->lines.size();
+    for (int r = 0; r < rowsFit && r < n; ++r) {
+        const std::string& t = m_vstScan->lines[(size_t)(n - std::min(n, rowsFit) + r)];
+        const bool bad = t.find("crash") != std::string::npos || t.find("timeout") != std::string::npos || t.find("error") != std::string::npos;
+        const bool none = t.find("not a plugin") != std::string::npos;
+        uint32_t col = bad ? 0xFFE66E64 : (none ? 0xFF8C9696 : 0xFFAAE6AA);
+        m_gfx.drawText(lx + 4, ly + 3 + r * 10, clip(t, (lw - 8) / 8), col);
+    }
+    if (fin) {
+        int ty = ly + lh + 6;
+        m_gfx.drawText(bx + 8, ty, clip("FOUND IN TOTAL: " + m_vstScan->summary, maxC), PT4Colors::White);
+        ty += 11;
+        char nb[160];
+        std::snprintf(nb, sizeof(nb), "NEW IN THIS SCAN: %d  (%d INST / %d FX, %d VST3, %d 32-BIT)",
+                      m_vstScan->added, m_vstScan->addedInst, m_vstScan->addedFx, m_vstScan->addedVst3, m_vstScan->added32);
+        m_gfx.drawText(bx + 8, ty, clip(nb, maxC), PT4Colors::White);
+        ty += 11;
+        if (!m_vstScan->addedNames.empty()) m_gfx.drawText(bx + 8, ty, clip(m_vstScan->addedNames, maxC), PT4Colors::Cyan);
+        int cx = bx + (kScanW - 90) / 2, cy = by + kScanH - 22;
+        m_gfx.fillRect(cx, cy, 90, 16, mid);
+        bevel(cx, cy, 90, 16, false);
+        m_gfx.drawTextBold(cx + (90 - 5 * 7) / 2, cy + 4, "CLOSE");
+    }
+}
+
 void PT4UI::renderPathsDialog() {
     uint32_t mid = m_gfx.getPaletteColor(2);
     uint32_t fg = m_gfx.getPaletteColor(1);
@@ -3900,7 +4304,7 @@ void PT4UI::renderPathsDialog() {
     uint32_t bg = m_gfx.getPatternBg();
 
     int boxW = 480;
-    int boxH = 170;
+    int boxH = 216;
     int bx = (PT4_SCREEN_WIDTH - boxW) / 2;
     int by = (PT4_SCREEN_HEIGHT - boxH) / 2;
 
@@ -3932,8 +4336,8 @@ void PT4UI::renderPathsDialog() {
     m_gfx.drawText(bx + 120, by + 25, modClip, PT4Colors::Cyan);
     drawBtn(bx + 394, by + 22, 72, 12, "BROWSE");
 
-    // Row 2: Default Sample Dir
-    m_gfx.drawText(bx + 16, by + 46, "SAMPLES DIR:", PT4Colors::White);
+    // Row 2: Default Sample / Instrument Dir
+    m_gfx.drawText(bx + 16, by + 46, "INSTR/SMPS:", PT4Colors::White);
     m_gfx.fillRect(bx + 116, by + 44, 272, 12, dark);
     m_gfx.drawRect(bx + 116, by + 44, 272, 12, (m_pathsEditField == 1) ? PT4Colors::Yellow : mid);
     char smpClip[36];
@@ -3941,27 +4345,17 @@ void PT4UI::renderPathsDialog() {
     m_gfx.drawText(bx + 120, by + 47, smpClip, PT4Colors::Cyan);
     drawBtn(bx + 394, by + 44, 72, 12, "BROWSE");
 
-#ifdef PT4_ANDROID
-    // Row 3: quick presets for the Android storage folders (applied to the selected field)
-    m_gfx.drawText(bx + 16, by + 69, "QUICK:", PT4Colors::Yellow);
-    drawBtn(bx + 116, by + 66, 68, 12, "ROOT");
-    drawBtn(bx + 188, by + 66, 68, 12, "MUSIC");
-    drawBtn(bx + 260, by + 66, 68, 12, "DOWNLOAD");
-    drawBtn(bx + 332, by + 66, 68, 12, "DOCS");
-    drawBtn(bx + 404, by + 66, 62, 12, "APP");
-#else
     // Row 3: VST plugin folder
-    m_gfx.drawText(bx + 16, by + 68, "VST FOLDER:", PT4Colors::White);
+    m_gfx.drawText(bx + 16, by + 68, "VSTI/VSTFX:", PT4Colors::White);
     m_gfx.fillRect(bx + 116, by + 66, 272, 12, dark);
     m_gfx.drawRect(bx + 116, by + 66, 272, 12, (m_pathsEditField == 2) ? PT4Colors::Yellow : mid);
     char vstClip[36];
     std::snprintf(vstClip, sizeof(vstClip), "%-32.32s", m_vstFolder.c_str());
     m_gfx.drawText(bx + 120, by + 69, vstClip, PT4Colors::Cyan);
     drawBtn(bx + 394, by + 66, 72, 12, "BROWSE");
-#endif
 
     // Row 4: SF2 Folder
-    m_gfx.drawText(bx + 16, by + 90, "SF2 FOLDER:", PT4Colors::White);
+    m_gfx.drawText(bx + 16, by + 90, "SF2 DIR:", PT4Colors::White);
     m_gfx.fillRect(bx + 116, by + 88, 272, 12, dark);
     m_gfx.drawRect(bx + 116, by + 88, 272, 12, (m_pathsEditField == 3) ? PT4Colors::Yellow : mid);
     char sf2Clip[36];
@@ -3979,8 +4373,28 @@ void PT4UI::renderPathsDialog() {
     m_gfx.drawText(bx + 120, by + 113, genClip, m_generalSf2.empty() ? mid : PT4Colors::Yellow);
     drawBtn(bx + 394, by + 110, 72, 12, "PICK");
 
-    drawBtn(bx + 120, by + 140, 100, 14, "SAVE");
-    drawBtn(bx + 260, by + 140, 100, 14, "CANCEL");
+    // Row 6: Radio Download Folder
+    m_gfx.drawText(bx + 16, by + 134, "RADIO DIR:", PT4Colors::White);
+    m_gfx.fillRect(bx + 116, by + 132, 272, 12, dark);
+    m_gfx.drawRect(bx + 116, by + 132, 272, 12, (m_pathsEditField == 5) ? PT4Colors::Yellow : mid);
+    std::string radDisp = m_radioDir.empty() ? "(DEFAULT: RADIO)" : m_radioDir;
+    char radClip[36];
+    std::snprintf(radClip, sizeof(radClip), "%-32.32s", radDisp.c_str());
+    m_gfx.drawText(bx + 120, by + 135, radClip, m_radioDir.empty() ? mid : PT4Colors::Cyan);
+    drawBtn(bx + 394, by + 132, 72, 12, "BROWSE");
+
+    // Row 7: Track / Pattern Common Folder
+    m_gfx.drawText(bx + 16, by + 156, "TRK/PAT DIR:", PT4Colors::White);
+    m_gfx.fillRect(bx + 116, by + 154, 272, 12, dark);
+    m_gfx.drawRect(bx + 116, by + 154, 272, 12, (m_pathsEditField == 6) ? PT4Colors::Yellow : mid);
+    std::string tpDisp = m_trkPatDir.empty() ? "(DEFAULT: MODULES)" : m_trkPatDir;
+    char tpClip[36];
+    std::snprintf(tpClip, sizeof(tpClip), "%-32.32s", tpDisp.c_str());
+    m_gfx.drawText(bx + 120, by + 157, tpClip, m_trkPatDir.empty() ? mid : PT4Colors::Cyan);
+    drawBtn(bx + 394, by + 154, 72, 12, "BROWSE");
+
+    drawBtn(bx + 120, by + 184, 100, 14, "SAVE");
+    drawBtn(bx + 260, by + 184, 100, 14, "CANCEL");
 }
 
 void PT4UI::renderHelpScreen() {
@@ -4067,11 +4481,7 @@ void PT4UI::renderHelpScreen() {
             "... : NO EFFECT COMMAND",
             "SPACE : TOGGLE EDIT MODE / STOP",
             "F1    : HELP SCREEN (THIS MENU)",
-#ifdef PT4_ANDROID
-            "F2    : ABOUT PROTRACKER 4.1",
-#else
             "F2    : ABOUT WINDOWS EDITION",
-#endif
             "F3    : SAMPLER / WAVEFORM EDITOR",
             "F4    : DISK OPERATIONS (LOAD/SAVE)",
             "F5/F6 : PLAY SONG / PLAY PATTERN"
@@ -4125,11 +4535,7 @@ void PT4UI::renderHelpScreen() {
             "SAVE/LOAD  : STORE PT4_CONFIG.CFG",
             "RESET ALL  : RESTORE DEFAULTS",
             "EXIT / DOT : QUIT CONFIRMATION",
-#ifdef PT4_ANDROID
-            "PROTRACKER V4.1 - HAMDI OZKAN"
-#else
             "PROTRACKER 4.1 WINDOWS EDITION"
-#endif
         };
         for (int i = 0; i < 13; ++i) {
             int py = 14 + i * 8;
@@ -4145,11 +4551,7 @@ void PT4UI::renderQuitConfirmDialog() {
     uint32_t dark = m_gfx.getPaletteColor(0);
     uint32_t bg = m_gfx.getPatternBg();
 
-#ifdef PT4_ANDROID
-    int boxW = 320;
-#else
     int boxW = 400;
-#endif
     int boxH = 66;
     int bx = (PT4_SCREEN_WIDTH - boxW) / 2;
     int by = (PT4_SCREEN_HEIGHT - boxH) / 2;
@@ -4165,11 +4567,7 @@ void PT4UI::renderQuitConfirmDialog() {
     m_gfx.fillRect(bx + 6, by + 6, boxW - 12, boxH - 12, bg);
     m_gfx.drawRect(bx + 6, by + 6, boxW - 12, boxH - 12, dark);
 
-#ifdef PT4_ANDROID
-    m_gfx.drawText(bx + 44, by + 16, "REALLY QUIT PROTRACKER 4.1 ?", PT4Colors::White);
-#else
     m_gfx.drawText(bx + 20, by + 16, "REALLY QUIT PROTRACKER 4.1 WINDOWS EDITION?", PT4Colors::White);
-#endif
 
     auto drawDlgBtn = [&](int x, int y, int w, int h, const char* txt) {
         m_gfx.fillRect(x, y, w, h, mid);
@@ -4180,13 +4578,8 @@ void PT4UI::renderQuitConfirmDialog() {
         m_gfx.drawTextBold(x + (w - (int)std::strlen(txt) * 7) / 2, y + 4, txt);
     };
 
-#ifdef PT4_ANDROID
-    drawDlgBtn(bx + 56,  by + 36, 80, 14, "YES");
-    drawDlgBtn(bx + 184, by + 36, 80, 14, "NO");
-#else
     drawDlgBtn(bx + 96,  by + 36, 80, 14, "YES");
     drawDlgBtn(bx + 224, by + 36, 80, 14, "NO");
-#endif
 }
 
 void PT4UI::renderAboutScreen() {
@@ -4208,16 +4601,10 @@ void PT4UI::renderAboutScreen() {
     m_gfx.fillRect(startX + 12, startY + 16, boxW - 24, boxH - 32, PT4Colors::DarkBlue);
     m_gfx.drawRect(startX + 12, startY + 16, boxW - 24, boxH - 32, PT4Colors::Black);
 
-#ifdef PT4_ANDROID
-    m_gfx.drawTextBold(startX + 220, startY + 4, "ABOUT PROTRACKER V4.1");
-    m_gfx.drawText(startX + 32, startY + 28, "PROTRACKER V4.1 - DEDICATED TO ALL AMIGIANS ALL OVER THE WORLD", PT4Colors::White);
-    m_gfx.drawText(startX + 32, startY + 44, "NATIVE WINDOWS C++ PORT:", PT4Colors::Yellow);
-#else
     const char* edition = "PROTRACKER 4.1 WINDOWS EDITION";
     m_gfx.drawTextBold(startX + (boxW - (int)std::strlen(edition) * 7) / 2, startY + 4, edition);
     m_gfx.drawText(startX + 32, startY + 28, "DEDICATED TO ALL AMIGIANS ALL OVER THE WORLD", PT4Colors::White);
     m_gfx.drawText(startX + 32, startY + 44, "WINDOWS EDITION:", PT4Colors::Yellow);
-#endif
     m_gfx.drawText(startX + 48, startY + 56, "HAMDI OZKAN", PT4Colors::Cyan);
 
     m_gfx.drawText(startX + 32, startY + 76, "ORIGINAL AMIGA PROTRACKER AUTHORS:", PT4Colors::Yellow);
@@ -4225,7 +4612,7 @@ void PT4UI::renderAboutScreen() {
     m_gfx.drawText(startX + 48, startY + 100, "AKUSTIKRAUSCH (ANDREAS WENDORF)", PT4Colors::White);
     m_gfx.drawText(startX + 48, startY + 112, "AMIGA FREELANCERS (LARS HAMRE) & CRYPTOBURNERS", m_gfx.getPaletteColor(2));
 
-    m_gfx.drawText(startX + 32, startY + 128, "VER: 4.1.18   BUILD: #4102   " __DATE__ "  " __TIME__, PT4Colors::Yellow);
+    m_gfx.drawText(startX + 32, startY + 128, "VER: 4.1.19   BUILD: #4102   " __DATE__ "  " __TIME__, PT4Colors::Yellow);
     m_gfx.drawText(startX + 32, startY + 144, "CLICK ANYWHERE OR PRESS ESC TO RETURN TO PATTERN EDITOR", PT4Colors::Green);
 }
 
@@ -4254,8 +4641,11 @@ void PT4UI::startPlayback(int mode, bool record) {
             return;
         }
         if (m_playlistMode && !m_playlist.empty()) {
-            if (m_playlistPlayingIdx < 0 || m_playlistPlayingIdx >= (int)m_playlist.size()) {
-                int startIdx = (m_playlistPlayType == 2) ? (int)(std::rand() % m_playlist.size()) : 0;
+            if (m_playlistPlayingIdx < 0 || m_playlistPlayingIdx >= (int)m_playlist.size() ||
+                m_modulePath != m_playlist[m_playlistPlayingIdx].path) {
+                int startIdx = (m_playlistPlayingIdx >= 0 && m_playlistPlayingIdx < (int)m_playlist.size())
+                    ? m_playlistPlayingIdx
+                    : ((m_playlistPlayType == 2) ? (int)(std::rand() % m_playlist.size()) : 0);
                 playlistPlayIndex(startIdx);
                 return;
             }
@@ -4329,7 +4719,7 @@ void PT4UI::afterInput() {
     bool pat = m_tracker.isSongPatternOnly();
     m_audio.setSong(nullptr);
     if (m_tracker.rebuildLibpt4Song(pat)) {
-        m_audio.setSongAt(m_tracker.getLibpt4Song(), pat ? 0 : ord, row, sp, tp);
+        m_audio.setSongAt(m_tracker.getLibpt4Song(), pat ? 0 : ord, row, sp, tp, !pat); // keep the order history
     } else {
         stopPlayback();
         setStatusMessage("ERROR REBUILDING SONG");
@@ -4580,18 +4970,10 @@ void PT4UI::openPagedMenu(const std::string& title, const std::vector<std::strin
 }
 
 void PT4UI::requestQuit() {
-#ifdef PT4_ANDROID
-    m_quitRequested = true;
-#else
     PostQuitMessage(0);
-#endif
 }
 
 void PT4UI::openVstPluginMenu(int kind) {
-#ifdef PT4_ANDROID
-    (void)kind;
-    setStatusMessage("VST PLUGINS ARE WINDOWS ONLY");
-#else
     PT4Vst& v = PT4Vst::get();
     HWND hw = GetActiveWindow();
     int sample = m_tracker.getSelectedSampleIndex();
@@ -4609,25 +4991,33 @@ void PT4UI::openVstPluginMenu(int kind) {
         m_pathsDialogActive = true; m_pathsEditField = 2;
         return;
     }
-    v.setFolder(m_vstFolder);
-    v.scan(false);
+    if (m_vstScanModal) return;
+    if (v.folder() != m_vstFolder) v.setFolder(m_vstFolder);
+    v.scan(false); // the list of the last scan (pt4_vstcache.txt)
+    std::vector<PT4VstInfo> all = v.plugins();
+    if (all.empty()) { // never scanned (or nothing found last time): scan now, with the progress window
+        startVstScan();
+        return;
+    }
     std::vector<std::string> items = { "NONE" };
     std::vector<std::string> paths = { "" };
-    for (const PT4VstInfo& p : v.plugins()) {
+    std::string cur = (kind == 1) ? v.instrument(sample) : v.trackFx(track);
+    for (const PT4VstInfo& p : all) {
         if (p.synth != (kind == 1)) continue;
-        std::string cur = (kind == 1) ? v.instrument(sample) : v.trackFx(track);
-        items.push_back((cur == p.path ? "* " : "") + p.name.substr(0, 24));
-        paths.push_back(p.path);
+        std::string tag = p.kind == 2 ? "[VST3] " : "";
+        items.push_back((cur == p.id() ? "* " : "") + tag + p.name.substr(0, 30));
+        paths.push_back(p.id());
     }
-    if (items.size() == 1) {
-        if (!v.scanSummary().empty()) setStatusMessage(v.scanSummary());
-        else setStatusMessage(kind == 1 ? "NO VSTI FOUND (FX ONLY?) IN VST FOLDER" : "NO VST FX FOUND (VSTI ONLY?) IN VST FOLDER");
-        return;
+    items.push_back("RESCAN PLUGINS...");
+    paths.push_back("\x01rescan");
+    if (items.size() == 2) {
+        setStatusMessage(kind == 1 ? "NO VSTI IN THE LIST (FX ONLY?)" : "NO VST FX IN THE LIST (VSTI ONLY?)");
     }
     std::string title = (kind == 1) ? ("VSTI FOR SAMPLE " + std::to_string(sample)) : ("VST FX FOR TRACK " + std::to_string(track + 1));
     openPagedMenu(title, items, [this, kind, sample, track, paths, items](int i) {
         PT4Vst& vv = PT4Vst::get();
         const std::string& path = paths[i];
+        if (path == "\x01rescan") { startVstScan(); return; }
         if (kind == 1) {
             vv.setInstrument(sample, path);
             PT4Sample& s = m_tracker.sampleAt(sample);
@@ -4642,7 +5032,6 @@ void PT4UI::openVstPluginMenu(int kind) {
         vv.prepare(m_tracker);
         setStatusMessage(path.empty() ? "VST REMOVED" : "VST ASSIGNED");
     });
-#endif
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4722,9 +5111,7 @@ void PT4UI::openGeneralSf2Picker() {
     std::vector<std::string> found = scanSf2Files();
     std::vector<std::string> items = { "(NONE)" };
     for (const std::string& f : found) items.push_back(fs::path(f).filename().string().substr(0, 26));
-#ifndef PT4_ANDROID
     items.push_back("BROWSE FILE...");
-#endif
     openPagedMenu("SELECT GENERAL SF2", items, [this, found](int i) {
         std::string old = m_generalSf2;
         if (i == 0) {
@@ -4739,7 +5126,6 @@ void PT4UI::openGeneralSf2Picker() {
             applyGeneralSf2Change(old);
             return;
         }
-#ifndef PT4_ANDROID
         OPENFILENAMEA ofn; char szFile[512] = { 0 };
         std::memset(&ofn, 0, sizeof(ofn));
         ofn.lStructSize = sizeof(ofn);
@@ -4754,7 +5140,6 @@ void PT4UI::openGeneralSf2Picker() {
             saveDefaultPaths();
             applyGeneralSf2Change(old);
         }
-#endif
     });
 }
 
@@ -5005,9 +5390,7 @@ bool PT4UI::procPanelMouse(int x, int y) {
 bool PT4UI::isLiveKey(int vk, int scan) const {
     if (vk == VK_MULTIPLY || vk == VK_DIVIDE) return true;
     if (scan == 0 && vk != 0) {
-#ifndef PT4_ANDROID
         scan = (int)MapVirtualKeyA((UINT)vk, 0);
-#endif
     }
     return pt4KeyNoteOffset(vk, scan, m_setup->keyb == 1) >= 0;
 }
@@ -5025,9 +5408,7 @@ void PT4UI::openVstMenu(int kind) {
     }
     if (kind == 1) {
         std::vector<std::string> items = { "NONE (REMOVE)", "SYNTH PRESETS", "SOUNDFONT SF2", "GENERAL SF2..." };
-#ifndef PT4_ANDROID
         items.push_back("VSTI PLUGINS");
-#endif
         openMenu("INSTRUMENT S" + std::to_string(sample), items, [this, sample](int r) {
             if (r == 0) assignInstrument(sample, "", "");
             else if (r == 1) openSynthMenu(sample);
@@ -5037,9 +5418,7 @@ void PT4UI::openVstMenu(int kind) {
         });
     } else {
         std::vector<std::string> items = { "NONE (REMOVE)", "BUILT-IN FX" };
-#ifndef PT4_ANDROID
         items.push_back("VST FX PLUGINS");
-#endif
         openMenu("FX TRACK " + std::to_string(track + 1), items, [this, track](int r) {
             if (r == 0) assignFx(track, "", "");
             else if (r == 1) openBuiltinFxMenu(track);
@@ -5830,6 +6209,7 @@ void PT4UI::handleSetupGadget(int id, int x, int y, bool right) {
 }
 
 void PT4UI::onMouseDown(int x, int y, bool rightButton) {
+    if (m_vstScanModal) { vstScanMouse(x, y); return; }
     if (m_modal.type) { modalMouse(x, y); return; }
     if (m_miniPlayerMode) { handleMiniPlayerClick(x, y, rightButton); return; }
     if (m_panel.active && !rightButton && procPanelMouse(x, y)) return;
@@ -5837,7 +6217,7 @@ void PT4UI::onMouseDown(int x, int y, bool rightButton) {
     // 0. Quit Confirmation Dialog Modal (YES / NO)
     // 0. Modal Dialogs (Paths Setup / Quit Confirmation)
     if (m_pathsDialogActive) {
-        int boxW = 480, boxH = 170;
+        int boxW = 480, boxH = 216;
         int bx = (PT4_SCREEN_WIDTH - boxW) / 2;
         int by = (PT4_SCREEN_HEIGHT - boxH) / 2;
         if (y >= by + 22 && y <= by + 34) {
@@ -5858,23 +6238,6 @@ void PT4UI::onMouseDown(int x, int y, bool rightButton) {
                 return;
             }
         }
-#ifdef PT4_ANDROID
-        if (y >= by + 66 && y <= by + 78) {
-            std::string preset;
-            if (x >= bx + 116 && x < bx + 184) preset = "/storage/emulated/0";
-            else if (x >= bx + 188 && x < bx + 256) preset = "/storage/emulated/0/Music";
-            else if (x >= bx + 260 && x < bx + 328) preset = "/storage/emulated/0/Download";
-            else if (x >= bx + 332 && x < bx + 400) preset = "/storage/emulated/0/Documents";
-            else if (x >= bx + 404 && x < bx + 466) preset = m_baseDir.empty() ? std::string(".") : (m_baseDir + "/Modules");
-            if (!preset.empty()) {
-                if (m_pathsEditField == 1) m_defaultSmpPath = preset;
-                else if (m_pathsEditField == 3) m_sf2Folder = preset;
-                else m_defaultModPath = preset;
-                setStatusMessage("PATH: " + preset);
-            }
-            return;
-        }
-#else
         if (y >= by + 66 && y <= by + 78) {
             if (x >= bx + 116 && x <= bx + 388) { m_pathsEditField = 2; return; }
             if (x >= bx + 394 && x <= bx + 466) {
@@ -5884,7 +6247,6 @@ void PT4UI::onMouseDown(int x, int y, bool rightButton) {
                 return;
             }
         }
-#endif
         if (y >= by + 88 && y <= by + 100) {
             if (x >= bx + 116 && x <= bx + 388) { m_pathsEditField = 3; return; }
             if (x >= bx + 394 && x <= bx + 466) {
@@ -5902,10 +6264,28 @@ void PT4UI::onMouseDown(int x, int y, bool rightButton) {
                 return;
             }
         }
-        if (y >= by + 140 && y <= by + 154) {
+        if (y >= by + 132 && y <= by + 144) {
+            if (x >= bx + 116 && x <= bx + 388) { m_pathsEditField = 5; return; }
+            if (x >= bx + 394 && x <= bx + 466) {
+                m_pathsEditField = 5;
+                std::string f = browseFolderDialog(nullptr, "Select Radio Download Folder");
+                if (!f.empty()) m_radioDir = f;
+                return;
+            }
+        }
+        if (y >= by + 154 && y <= by + 166) {
+            if (x >= bx + 116 && x <= bx + 388) { m_pathsEditField = 6; return; }
+            if (x >= bx + 394 && x <= bx + 466) {
+                m_pathsEditField = 6;
+                std::string f = browseFolderDialog(nullptr, "Select Track / Pattern Folder");
+                if (!f.empty()) m_trkPatDir = f;
+                return;
+            }
+        }
+        if (y >= by + 184 && y <= by + 198) {
             if (x >= bx + 120 && x <= bx + 220) {
                 saveDefaultPaths();
-                PT4Vst::get().setFolder(m_vstFolder); PT4Vst::get().scan(true);
+                PT4Vst::get().setFolder(m_vstFolder);
                 if (fs::exists(m_defaultModPath) && fs::is_directory(m_defaultModPath)) {
                     m_currentDir = m_defaultModPath;
                     refreshDiskOpFiles();
@@ -5913,13 +6293,7 @@ void PT4UI::onMouseDown(int x, int y, bool rightButton) {
                 m_pathsDialogActive = false;
                 m_pathsEditField = -1;
                 setStatusMessage("DEFAULT PATHS SAVED");
-#ifndef PT4_ANDROID
-                if (!m_vstFolder.empty()) {
-                    PT4Vst& vv = PT4Vst::get();
-                    if (vv.plugins().empty()) setStatusMessage(vv.scanSummary());
-                    else setStatusMessage(std::to_string(vv.plugins().size()) + " VST PLUGINS FOUND");
-                }
-#endif
+                startVstScan(); // VST2 (64 + 32-bit) and VST3, shown in the scan window
                 return;
             }
             if (x >= bx + 260 && x <= bx + 360) {
@@ -5951,12 +6325,9 @@ void PT4UI::onMouseDown(int x, int y, bool rightButton) {
 
     // 1. Top-Right Fullscreen / Windowed toggle square button (x >= 1264, y <= 11)
     if (x >= 1264 && y <= 11) {
-#ifndef PT4_ANDROID
         PostMessageA(GetActiveWindow(), WM_APP + 1, 0, 0);
-#endif
         return;
     }
-#ifndef PT4_ANDROID
     // Player Mode toggle button to the left of Fullscreen square (x = 1206..1263, y <= 11)
     if (x >= 1206 && x < 1264 && y <= 11) {
         m_miniPlayerMode = true;
@@ -5964,7 +6335,6 @@ void PT4UI::onMouseDown(int x, int y, bool rightButton) {
         setStatusMessage("MINI PLAYER MODE");
         return;
     }
-#endif
 
     // 2. Right-half Visualizer (x >= 640, y < 138) -> cycle 5 Visualizer Modes
     if (x >= 640 && y < 138) {
@@ -5997,6 +6367,11 @@ void PT4UI::onMouseDown(int x, int y, bool rightButton) {
         }
         if (x >= 399 && x <= 409) {
             m_tracker.setTempo(std::max(32, m_tracker.getTempo() - 1));
+            return;
+        }
+        // keyboard octave indicator ("1NO"): left click up, right click down (mouse wheel too)
+        if (x >= 418 && x <= 466) {
+            shiftKeyboardOctave(rightButton ? -1 : 1);
             return;
         }
         return;
@@ -6132,18 +6507,14 @@ void PT4UI::onMouseDown(int x, int y, bool rightButton) {
             if (x <= 587) { // PLAYLIST
                 if (!m_playlistLoaded) playlistLoad();
                 if (rightButton) {
-                    m_playlistMode = !m_playlistMode;
-                    if (m_playlistMode) m_radioMode = false;
-                    m_audio.setSongLoop(!m_playlistMode && !m_radioMode);
+                    setPlaylistMode(!m_playlistMode);
                     playlistSave();
                     setStatusMessage(m_playlistMode ? "PLAYLIST ON" : "PLAYLIST OFF");
                 } else {
                     m_screenMode = (m_screenMode == SCREEN_PLAYLIST) ? SCREEN_TRACKER : SCREEN_PLAYLIST;
                 }
             } else { // RADIO toggle
-                m_radioMode = !m_radioMode;
-                if (m_radioMode) m_playlistMode = false;
-                m_audio.setSongLoop(!m_playlistMode && !m_radioMode);
+                setRadioMode(!m_radioMode);
                 setStatusMessage(m_radioMode ? "RADIO ON - PRESS PLAY" : "RADIO OFF");
             }
             return;
@@ -6572,6 +6943,12 @@ void PT4UI::onMouseMove(int x, int y) {
 }
 
 void PT4UI::onMouseWheel(int delta, int x, int y) {
+    // wheel over the keyboard octave indicator of the status bar
+    if (!m_vstScanModal && !m_modal.type && !m_pathsDialogActive && delta != 0 &&
+        y >= 121 && y <= 137 && x >= 418 && x <= 466) {
+        shiftKeyboardOctave(delta > 0 ? 1 : -1);
+        return;
+    }
     if (m_miniPlayerMode) {
         if (m_miniPlOpen && x >= 420) {
             int maxScroll = std::max(0, (int)m_playlist.size() - 22);
@@ -6588,7 +6965,7 @@ void PT4UI::onMouseWheel(int delta, int x, int y) {
 
     // 1. DISK OP file list scroll when mouse is over the file list area (x = 320..639, y = 11..120)
     if (m_screenMode == SCREEN_DISKOP && x >= 320 && x <= 639 && y >= 11 && y <= 120) {
-        int maxScroll = std::max(0, (int)m_diskOpFiles.size() - 13);
+        int maxScroll = std::max(0, (int)m_diskOpFiles.size() - diskVisibleRows());
         int step = (delta > 0) ? -2 : 2;
         m_diskOpScroll = std::clamp(m_diskOpScroll + step, 0, maxScroll);
         return;
@@ -6647,11 +7024,13 @@ void PT4UI::onMouseWheel(int delta, int x, int y) {
 void PT4UI::onTextInput(char ch) {
     if (m_modal.type) { modalChar(ch); return; }
     if (m_opt->editing()) { m_opt->onChar(ch); return; }
-    if (m_pathsDialogActive && m_pathsEditField >= 0 && m_pathsEditField <= 4) {
+    if (m_pathsDialogActive && m_pathsEditField >= 0 && m_pathsEditField <= 6) {
         std::string& target = (m_pathsEditField == 0) ? m_defaultModPath
                             : (m_pathsEditField == 1) ? m_defaultSmpPath
                             : (m_pathsEditField == 2) ? m_vstFolder
-                            : (m_pathsEditField == 3) ? m_sf2Folder : m_generalSf2;
+                            : (m_pathsEditField == 3) ? m_sf2Folder
+                            : (m_pathsEditField == 4) ? m_generalSf2
+                            : (m_pathsEditField == 5) ? m_radioDir : m_trkPatDir;
         if (ch == '\b') {
             if (!target.empty()) target.pop_back();
         } else if (ch == '\r' || ch == '\n') {
@@ -7014,18 +7393,16 @@ bool PT4UI::pianoTouchUp(int64_t fid) {
     return true;
 }
 
+// keyboard octave of the PC piano keys (Z/Q rows): status bar indicator, Ctrl+Up/Down, numpad * and /
+void PT4UI::shiftKeyboardOctave(int delta) {
+    m_tracker.setOctave(m_tracker.getOctave() + delta);
+    const int o = m_tracker.getOctave();
+    setStatusMessage("KEYBOARD OCTAVE " + std::to_string(o) + "  (Z = C-" + std::to_string(o) + ", Q = C-" + std::to_string(o + 1) + ")");
+}
+
 void PT4UI::onKeyDown(int vkCode, bool shift, bool ctrl, bool alt) {
     (void)shift; (void)alt;
-#ifdef PT4_ANDROID
-    // Android delivers BACKSPACE only as a key event (no WM_CHAR / '\b' text input like on Windows):
-    // route it to the text editing of prompts, the paths dialog and the DISK OP file name field
-    if (vkCode == VK_BACK && (m_modal.type == 2 ||
-                              (m_pathsDialogActive && m_pathsEditField >= 0 && m_pathsEditField <= 4) ||
-                              (m_screenMode == SCREEN_DISKOP && m_diskOpEditingFile))) {
-        onTextInput('\b');
-        return;
-    }
-#endif
+    if (m_vstScanModal) { vstScanKey(vkCode); return; }
     if (m_modal.type) { modalKey(vkCode); return; }
     if (m_infoModal) { m_infoModal = false; return; }
     if (m_panel.active && vkCode == VK_ESCAPE) { m_panel = ProcPanel(); return; }
@@ -7121,6 +7498,18 @@ void PT4UI::onKeyDown(int vkCode, bool shift, bool ctrl, bool alt) {
         return;
     }
 
+    // TAB / SHIFT+TAB: next / previous track (wraps around), cursor on the note column
+    if (vkCode == VK_TAB && !ctrl && !alt) {
+        const int n = std::max(1, m_tracker.getNumChannels());
+        m_tracker.setChannel((m_tracker.getCurrentChannel() + (shift ? n - 1 : 1)) % n);
+        m_tracker.setDigit(0);
+        return;
+    }
+    // CTRL+UP / CTRL+DOWN: keyboard octave up / down (also numpad * and /)
+    if (ctrl && (vkCode == VK_UP || vkCode == VK_DOWN)) {
+        shiftKeyboardOctave(vkCode == VK_UP ? 1 : -1);
+        return;
+    }
     if (vkCode == VK_UP) {
         if (m_tracker.getCurrentRow() > 0) m_tracker.setRow(m_tracker.getCurrentRow() - 1);
         return;
@@ -7174,8 +7563,8 @@ void PT4UI::onKeyDown(int vkCode, bool shift, bool ctrl, bool alt) {
     }
 
     // octave keys (numpad * and /, like Renoise)
-    if (vkCode == VK_MULTIPLY) { m_tracker.setOctave(m_tracker.getOctave() + 1); setStatusMessage("KEYBOARD OCTAVE " + std::to_string(m_tracker.getOctave())); return; }
-    if (vkCode == VK_DIVIDE)   { m_tracker.setOctave(m_tracker.getOctave() - 1); setStatusMessage("KEYBOARD OCTAVE " + std::to_string(m_tracker.getOctave())); return; }
+    if (vkCode == VK_MULTIPLY) { shiftKeyboardOctave(1); return; }
+    if (vkCode == VK_DIVIDE)   { shiftKeyboardOctave(-1); return; }
 
     // Live play / note entry. The keys are the PHYSICAL keys of the Renoise layout:
     //   Z S X D C V G B H N J M , L . ; /   (lower row, from C)
@@ -7184,10 +7573,8 @@ void PT4UI::onKeyDown(int vkCode, bool shift, bool ctrl, bool alt) {
         int off = -1;
         if (!ctrl && !alt) {
             int scan = m_keyScan;
-            if (scan == 0 && vkCode != 0) { // no scan code (Android, test harness)
-#ifndef PT4_ANDROID
+            if (scan == 0 && vkCode != 0) { // no scan code (synthetic key event)
                 scan = (int)MapVirtualKeyA((UINT)vkCode, 0 /*MAPVK_VK_TO_VSC*/);
-#endif
             }
             off = pt4KeyNoteOffset(vkCode, scan, m_setup->keyb == 1);
         }
@@ -7218,16 +7605,6 @@ void PT4UI::onKeyDown(int vkCode, bool shift, bool ctrl, bool alt) {
     }
 }
 
-#ifdef PT4_ANDROID
-void PT4UI::openFileDialog(HWND) {
-    m_diskType = 1;
-    toggleDiskOp();
-    if (m_screenMode != SCREEN_DISKOP) toggleDiskOp();
-    m_diskOpSelected = 0; m_diskOpScroll = 0;
-    refreshDiskOpFiles();
-    setStatusMessage("SELECT A MODULE");
-}
-#else
 void PT4UI::openFileDialog(HWND hwnd) {
     char szFile[MAX_PATH] = "";
     OPENFILENAMEA ofn;
@@ -7244,7 +7621,6 @@ void PT4UI::openFileDialog(HWND hwnd) {
         loadAnySongFile(szFile);
     }
 }
-#endif
 
 bool PT4UI::loadSampleFromFile(const std::string& filepath) {
     FILE* fp = fopen(filepath.c_str(), "rb");
@@ -7584,15 +7960,6 @@ bool PT4UI::loadSampleFromFile(const std::string& filepath) {
     return true;
 }
 
-#ifdef PT4_ANDROID
-void PT4UI::loadSampleFileDialog() {
-    m_diskType = 4;
-    if (m_screenMode != SCREEN_DISKOP) toggleDiskOp();
-    m_diskOpSelected = 0; m_diskOpScroll = 0;
-    refreshDiskOpFiles();
-    setStatusMessage("SELECT A SAMPLE");
-}
-#else
 void PT4UI::loadSampleFileDialog() {
     char szFile[MAX_PATH] = "";
     OPENFILENAMEA ofn;
@@ -7609,4 +7976,3 @@ void PT4UI::loadSampleFileDialog() {
         loadSampleFromFile(szFile);
     }
 }
-#endif

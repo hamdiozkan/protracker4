@@ -1,6 +1,6 @@
 # Protracker 4.1 Windows Edition
 
-Bu program, ProTracker 4.1.2'nin Windows için yazılmış halidir. Arayüz C++17 ve Win32 ile oluşturulmuştur. Ses motoru orjinal `libpt4` tarafından çalınmaktadır.  Mixing 48 kHz'de yapılmaktadır ve 32 kanala kadar çıkmaktadır. SoundFont desteği, yerleşik synthesizer, VST2 ve 18 yerleşik efekt eklenmiştir.
+Bu program, ProTracker 4.1.2'nin Windows için yazılmış halidir. Arayüz C++17 ve Win32 ile oluşturulmuştur. Ses motoru orjinal `libpt4` tarafından çalınmaktadır.  Mixing 48 kHz'de yapılmaktadır ve 32 kanala kadar çıkmaktadır. SoundFont desteği, yerleşik synthesizer, VST2, VST3 ve 18 yerleşik efekt eklenmiştir.
 
 ## Video
 
@@ -95,9 +95,11 @@ Program `.sf2` dosyasını açabilmektedir. Bunun için ayrı bir SoundFont küt
 
 Synth sekiz sesli olarak yapılmıştır. Yirmi parametresi ve on bir kategoride 222 hazır preset'i bulunmaktadır. 
 
-### VST2
+### VST2 ve VST3
 
-32 bit ve 64 bit eklentiler çalıştırılmaktadır. Eklenti penceresi öndeyken nota PC klavyesinden çalınabilmektedir. Kanalın çıkışı kendi osiloskobuna ve VU'suna yazılmaktadır.
+Program 64 bit derlenmektedir. 64 bit VST2 ve VST3 eklentiler programın içinde, 32 bit VST2 eklentiler ise yanındaki `pt4-pluginserver32.exe` içinde çalıştırılmaktadır. Eklenti kodu FastTracker 3'ten alınmıştır. Eklentiler PATHS penceresinde SAVE'e basınca taranmaktadır. Her dosya ayrı bir süreçte denendiği için yüklenirken çöken bir eklenti programı kapatmamaktadır. Tarama sırasında ilerleme ve sonuçlar bir pencerede gösterilmektedir.
+
+Eklenti penceresi öndeyken nota PC klavyesinden çalınabilmektedir (32 bit eklentilerin penceresinde bu yapılamamaktadır). Kanalın çıkışı kendi osiloskobuna ve VU'suna yazılmaktadır. Enstrüman listesinde eklentinin adıyla birlikte seçili preset'in adı da gösterilmektedir.
 
 ### On sekiz efekt
 
@@ -109,7 +111,7 @@ Dalga formunun üzerinde seçim desteği eklenmiştir. Yeşil dikey çizgi, loop
 
 ## Disk Op
 
-Ekran dört kolon ve on bir satır olarak kurulmuştur. LOAD ve SAVE satır satır durmaktadır: WAV, module, song, track, sample ve pattern. VST, SF2, synth ve FX aynı ızgaraya yerleştirilmiştir. Seçili dosya `.dll` veya `.sf2` ise doğrudan açılmaktadır. Listenin tepesindeki `..` ile bir yukarı çıkılmaktadır. Sağa kırmızı, sürüklenebilir bir scrollbar konulmuştur. Sürücüler DEVICES menüsüne alınmıştır.
+Ekran dört kolon ve on bir satır olarak kurulmuştur. LOAD ve SAVE satır satır durmaktadır: WAV, module, song, track, sample ve pattern. VST, SF2, synth ve FX aynı ızgaraya yerleştirilmiştir. Bu düğmelere basınca ayrı bir pencere açılmamakta, eklentiler, SoundFont'lar, synth preset'leri veya efektler dosya listesinde gösterilmektedir. VSTI ve VST FX listenin üstünde iki sekme olarak durmaktadır. SF2 dosyaları ve synth kategorileri klasör gibi açılmaktadır. Bir satıra tıklanınca seçilmekte, ikinci tıklamada veya LOAD ile atanmaktadır. Listenin tepesindeki `..` ile bir yukarı çıkılmaktadır. Sağa kırmızı, sürüklenebilir bir scrollbar konulmuştur. Sürücüler DEVICES menüsüne alınmıştır.
 
 PATHS penceresinde modül, sample, VST, SF2 ve genel SF2 klasörleri ayrı tutulmaktadır. 
 
@@ -130,6 +132,8 @@ PATHS penceresinde modül, sample, VST, SF2 ve genel SF2 klasörleri ayrı tutul
 | **Z – M** | Alt oktavı çalmaktadır. |
 | **Q – U** | Üst oktavı çalmaktadır. |
 | **Oklar** | Satır, kanal ve alan arasında gezmektedir. |
+| **TAB / SHIFT + TAB** | Sonraki veya önceki track'e geçmektedir. |
+| **CTRL + YUKARI / AŞAĞI** | Klavyenin çaldığı oktavı bir yukarı veya aşağı kaydırmaktadır. Durum çubuğundaki oktav göstergesine sol veya sağ tıklamak da aynı işi yapmaktadır. |
 | **PAGE UP / DOWN** | 16 satır atlamaktadır. |
 | **HOME / END** | Satır 00'a veya 63'e gitmektedir. |
 | **DELETE / BACKSPACE** | Hücreyi temizlemektedir. |
@@ -137,15 +141,21 @@ PATHS penceresinde modül, sample, VST, SF2 ve genel SF2 klasörleri ayrı tutul
 
 ## Derleme
 
-Program yalnızca Windows API ile derlenmektedir: `gdi32`, `user32`, `winmm`, `shell32` ve `comdlg32`. 
+Program yalnızca Windows API ile derlenmektedir: `gdi32`, `user32`, `winmm`, `shell32`, `comdlg32` ve `ole32`. Derlemek için:
 
 ```cmd
 cd protracker4_cpp
-mkdir build
-cd build
-cmake .. -G "Visual Studio 15 2017"
-cmake --build . --config Release
+cmake -S . -B build_vs64 -G "Visual Studio 15 2017" -A x64
+cmake --build build_vs64 --config Release
 ```
+
+Çıktı `protracker4_cpp/build_vs64/Release/ProTracker41_Native.exe` dosyası olmaktadır. 32 bit eklentiler için `pt4-pluginserver32.exe` gerekmektedir. Kaynağı `protracker4_cpp/pluginserver/` içindedir ve 32 bit MinGW ile derlenmektedir:
+
+```cmd
+g++ -std=c++20 -O2 -mwindows -I protracker4_cpp protracker4_cpp/pluginserver/pt4_pluginserver32.cpp -static -Wl,--large-address-aware -o pt4-pluginserver32.exe
+```
+
+Bu dosya `ProTracker41_Native.exe` ile aynı klasörde durmalıdır.
 
 ## Künye
 

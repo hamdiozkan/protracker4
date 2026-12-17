@@ -6,6 +6,8 @@ _build_x64/
 _build_x86/
 _build_diag/
 build/
+build_*/
+build_all_log.txt
 **/CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake
@@ -39,9 +41,38 @@ pt4_window.cfg
 pt4_vstcache.txt
 pt4_vst_log.txt
 pt4_plst.txt
+pt4_playlist.txt
+pt4_playlist_debug.txt
+RADIO/
 
-# One-off snapshot taken before a code change
-_backup_pre_note120/
+# Snapshots taken before code changes, editor backups
+_backup_*/
+*.bak
+
+# Raw screen grabs and local test modules
+screenshots/Untitled-*.jpg
+screenshots/new/
+protracker4_cpp/MODULES/
+protracker4_cpp/*.wav
+push_log.txt
+push_4119.bat
+push_commit_msg.txt
+
+# Test modules, MIDI files and samples from this PC
+Modules/
+protracker4_cpp/song.txt
+
+# Original Amiga program and sources kept on this PC only
+protracker4-main/
+ProTracker41/
+ProTracker41.info
+
+# Local tools and scripts
+.cursor/
+.agents/
+_tools/
+build_all.bat
+_release/
 
 # Editor / OS
 .vs/

@@ -1194,11 +1194,7 @@ bool pt4_save_xm(const std::string& path, PT4Tracker& tr, std::string& err) {
     std::string title = tr.getSongName();
     for (int i = 0; i < 20; ++i) out.push_back(i < (int)title.size() ? (uint8_t)title[i] : ' ');
     out.push_back(0x1A);
-#ifdef PT4_ANDROID
-    const char* trkName = "ProTracker 4.1 Nat  ";
-#else
     const char* trkName = "PT 4.1 Windows Ed.  ";
-#endif
     out.insert(out.end(), trkName, trkName + 20);
     wrLE16(out, 0x0104); // version 1.04
     wrLE32(out, 276);    // header size

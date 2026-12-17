@@ -22,6 +22,8 @@ struct PT4SetupHost {
     std::function<void()> changed;                       // a setting with a visible effect changed
     std::function<std::string(int)> sysInfo;             // hardware text, see PT4Setup::renderSystem
     std::function<void()> printSong;
+    std::function<void()> selectAudioDriver;
+    std::function<std::string()> audioModeName;
 };
 
 class PT4Setup {

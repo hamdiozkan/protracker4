@@ -230,8 +230,11 @@ bool PT4Setup::click(int page, int id, bool right, int x, int y) {
             case 0x66: cycle(scope, 6, right, "SCOPE"); if (m_host.changed) m_host.changed(); return true;
             case 0x84: toggle(softInt, "SOFTINT"); return true;
             case 0xb6: loadKeep = !loadKeep; say(loadKeep ? "4CH MODS: LOAD INTO 8CHN" : "4CH MODS: SWITCH TO 4CHN"); return true;
-            case 0xa2: say("OUTPUT: WIN32 WAVEOUT"); return true;
-            case 0xa5: say("MODE: WIN32 WAVEOUT"); return true;
+            case 0xa2:
+            case 0xa5:
+                if (m_host.selectAudioDriver) m_host.selectAudioDriver();
+                else say("OUTPUT: WIN32 WAVEOUT");
+                return true;
             case 0xb4: case 0xb5: say("MIDI IN: NOT AVAILABLE"); return true;
             case 0xb7: say("AHI FILTER: ONLY WITH AHI"); return true;
             case 0xa3: case 0xa4: say("MIX RATE: FIXED 48000 HZ"); return true;
@@ -307,7 +310,7 @@ void PT4Setup::render(int page) {
         txt(pt4_sv_onload, loadKeep ? "KEEP" : "AUTO");
         txt(pt4_sv_midi, "OFF");
         txt(pt4_sv_ahiflt, "N/A");
-        txt(pt4_sv_ahimode, "WAVEOUT");
+        txt(pt4_sv_ahimode, m_host.audioModeName ? m_host.audioModeName() : std::string("WAVEOUT"));
         // tune table
         for (int r = 0; r < 4; ++r) {
             int y = 14 + r * 11;

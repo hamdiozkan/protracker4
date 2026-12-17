@@ -1,24 +1,22 @@
 #ifndef PT4_VST_H
 #define PT4_VST_H
 
-// VST 2.x host for the Windows port.
+// VST host for the Windows port: VST2 64-bit, VST2 32-bit (pt4-pluginserver32.exe) and VST3.
+// The plugin back end (pt4_plughost) is taken from FastTracker 3.
 //  * VSTi: a sample slot can be assigned to an instrument plugin. The tracker notes played with that
 //    sample number become MIDI notes (note = 47 + note index, velocity from the channel volume,
 //    pitch bend from slides/vibrato, note off on volume 0 / the next note of the channel).
 //  * VST FX: every track can have an effect plugin. The voice of the track is taken out of the
 //    replayer mix (libpt4 "tap"), processed by the plugin, and added back to the master. A VSTi that
 //    is played on a track with an effect goes through that effect as well.
-// Only the plain VST2 ABI is used (declared in this file); plugins are loaded with LoadLibrary.
+// An assignment is identified by a string: the VST2 dll path, or "vst3:<class id>:<.vst3 path>".
 
-#ifdef PT4_ANDROID
-typedef void* HWND;
-#else
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
-#endif
 #include <stdint.h>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -26,9 +24,12 @@ typedef void* HWND;
 #include "pt4_tracker.h"
 
 struct PT4VstInfo {
-    std::string path;   // full path of the dll
-    std::string name;   // display name
+    std::string path;   // full path of the dll / .vst3
+    std::string name;   // display name ("... (32-bit)" for bridged plugins)
     bool synth = false; // instrument (true) or effect
+    int kind = 1;       // 1 VST2, 2 VST3
+    uint8_t cid[16] = {}; // VST3 class id
+    std::string id() const; // what setInstrument / setTrackFx take
 };
 
 class PT4Vst {
@@ -38,9 +39,20 @@ public:
     // ---- configuration (UI thread) ----
     void setFolder(const std::string& folder) { m_folder = folder; m_scanned = false; }
     const std::string& folder() const { return m_folder; }
-    // scans the folder (recursive); the result is cached in pt4_vstcache.txt
-    void scan(bool force = false);
-    const std::vector<PT4VstInfo>& plugins() const { return m_plugins; }
+    // force = false: reads pt4_vstcache.txt (no scan if it exists). force = true: scans the VST folder
+    // and C:\Program Files\Common Files\VST3, every file in a child process. progress (optional) is
+    // called from the scanning thread before (result empty) and after each file. added: new plugins.
+    struct ScanEvent { int index = 0, total = 0; std::string file, result; };
+    void scan(bool force = false, const std::function<void(const ScanEvent&)>& progress = {}, std::vector<PT4VstInfo>* added = nullptr);
+    std::vector<PT4VstInfo> plugins() const { std::lock_guard<std::mutex> lk(m_listMx); return m_plugins; }
+    bool scanned() const { return m_scanned; }
+    std::string nameOf(const std::string& id) const;
+    // preset of the VSTi on a sample, also one picked in the plugin window ("" = unknown / none).
+    // refreshPresetNames reads it from the loaded instances (UI thread, every half second).
+    std::string presetName(int sample) const { return (sample >= 0 && sample < 64) ? m_presetName[sample] : std::string(); }
+    void refreshPresetNames();
+    // "ProTracker41_Native.exe --pt4scan ...": scans one plugin in a throw-away process. -1: not a scan request.
+    static int scanChild();
     // reason why files of the folder were skipped (also written to pt4_vst_log.txt)
     const std::string& scanLog() const { return m_scanLog; }
     const std::string& scanSummary() const { return m_scanSummary; }
@@ -112,6 +124,7 @@ private:
     PT4Vst();
     ~PT4Vst();
     Plugin* loadPlugin(const std::string& path, bool forScan = false);
+    bool lookup(const std::string& id, PT4VstInfo& out) const;
     void destroy(Plugin* p);
     void updateActive();
     void captureState(Plugin* p, std::vector<uint8_t>& out);
@@ -125,10 +138,11 @@ private:
     void process(Plugin* p, const float* inL, const float* inR, float* outL, float* outR, size_t n, bool synth);
 
     std::mutex m_mx;
+    mutable std::mutex m_listMx; // m_plugins (the scan fills it from its own thread)
     std::string m_folder;
     std::string m_error;
     std::string m_scanLog, m_scanSummary;
-    bool m_scanned = false;
+    volatile bool m_scanned = false;
     std::vector<PT4VstInfo> m_plugins;
     std::string m_instPath[64];
     std::string m_fxPath[32];
@@ -144,6 +158,8 @@ private:
     Plugin* m_fxInst[32] = {};
     ChanState m_cs[32];
     Plugin* m_live[64] = {};
+    std::vector<Plugin*> m_deferredTrash; // replaced by a background load, destroyed on the UI thread
+    std::string m_presetName[64];      // preset loaded in the VSTi of each sample (refreshPresetNames)
     bool m_liveBusy[64] = {};
     std::string m_liveFail[64];      // path that could not be loaded (no endless retries)
     volatile bool m_liveAny = false;

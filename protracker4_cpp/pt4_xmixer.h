@@ -28,6 +28,8 @@ public:
     void playPattern(int pattern, int row = 0);
     void stop();
     bool playing() const;
+    void setSongLoop(bool loop);
+    bool songEnded() const;
     int row() const;
     int orderIndex() const;
     int patternIndex() const;
@@ -240,6 +242,9 @@ private:
     int meterCh_ = 0;
     bool playing_ = false;
     bool patternMode_ = false;
+    bool songLoop_ = true;
+    bool songEnded_ = false;
+    std::vector<uint8_t> visitedOrders_;
     int pattern_ = 0;
     int order_ = 0;
     int row_ = 0;

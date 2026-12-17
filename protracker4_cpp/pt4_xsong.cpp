@@ -215,13 +215,14 @@ void mapSt3Extra(Cell& c, uint8_t show, uint8_t param) {
 }
 
 // S3M and IT share command numbers: 1 = A, 2 = B, ...
-void mapSt3Fx(Cell& c, uint8_t cmd, uint8_t param) {
+void mapSt3Fx(Cell& c, uint8_t cmd, uint8_t param, bool itHexBreak = false) {
     if (cmd == 0) return;
     uint8_t show = uint8_t(cmd + 9); // 1 -> 'A'
     switch (cmd) {
     case 1: markFx(c, show, param, FX_SPEED, param); break;
     case 2: markFx(c, show, param, FX_JUMP, param); break;
-    case 3: markFx(c, show, param, FX_BREAK, uint8_t(bcdRow(param))); break;
+    // S3M Cxx is decimal (C10 = row 10), Impulse Tracker Cxx is hex (C10 = row 16)
+    case 3: markFx(c, show, param, FX_BREAK, itHexBreak ? param : uint8_t(bcdRow(param))); break;
     case 4: mapVolSlide(c, show, param); break;
     case 5: mapSt3Porta(c, show, param, false); break;
     case 6: mapSt3Porta(c, show, param, true); break;
@@ -244,6 +245,38 @@ void mapSt3Fx(Cell& c, uint8_t cmd, uint8_t param) {
     case 24: markFx(c, show, param, FX_PAN, uint8_t(std::min(64, param * 64 / 255))); break;
     default: markFx(c, show, param, FX_NONE, 0); break;
     }
+}
+
+// S3M/IT order lists are compacted on load (254 "+++" skipped, everything after the
+// first 255 "---" dropped). Bxx still holds the ORIGINAL order index, so it has to be
+// translated, otherwise position jumps land on the wrong order (or loop forever).
+// map[i] = compact index for file order i; >= song length means "end of song".
+void remapOrderJumps(Song& s, const std::vector<int>& map) {
+    for (auto& pat : s.patterns) {
+        for (auto& c : pat.cells) {
+            if (c.fx != FX_JUMP) continue;
+            int target = (c.param < map.size()) ? map[c.param] : 255;
+            target = std::clamp(target, 0, 255);
+            c.param = uint8_t(target);
+            c.showParam = uint8_t(target);
+        }
+    }
+}
+
+std::vector<int> buildOrderMap(const std::vector<uint8_t>& raw) {
+    const int n = int(raw.size());
+    int firstEnd = n;
+    for (int i = 0; i < n; ++i) if (raw[i] == 255) { firstEnd = i; break; }
+    std::vector<int> compactAt(n, -1);
+    for (int i = 0, len = 0; i < firstEnd; ++i)
+        if (raw[i] < 254) compactAt[i] = len++;
+    std::vector<int> map(n, 255);          // 255 = past the end -> song ends
+    int next = 255;
+    for (int i = firstEnd - 1; i >= 0; --i) {
+        if (compactAt[i] >= 0) next = compactAt[i];
+        map[i] = next;                     // "+++" jumps to the next real order
+    }
+    return map;
 }
 
 void mapItVol(Cell& c, uint8_t v) {
@@ -833,13 +866,16 @@ Song loadS3m(const std::vector<uint8_t>& data) {
     // parapointer and the next seek reports "bad offset".
     int len = 0;
     bool ended = false;
+    std::vector<uint8_t> rawOrders;
     for (int i = 0; i < ordNum; ++i) {
         uint8_t o = r.u8();
+        rawOrders.push_back(o);
         if (o == 255) ended = true;
         if (ended || o >= 254) continue;
         if (len < 256) s.order[len++] = o;
     }
     s.length = std::max(1, len);
+    const std::vector<int> orderMap = buildOrderMap(rawOrders);
     std::vector<uint16_t> insPtr(static_cast<size_t>(insNum)), patPtr(static_cast<size_t>(patNum));
     for (int i = 0; i < insNum; ++i) insPtr[static_cast<size_t>(i)] = r.u16();
     for (int i = 0; i < patNum; ++i) patPtr[static_cast<size_t>(i)] = r.u16();
@@ -889,6 +925,7 @@ Song loadS3m(const std::vector<uint8_t>& data) {
         // Keep 32 columns internally so channel indexes stay put, then shrink.
         s.patterns[static_cast<size_t>(pi)] = std::move(pat);
     }
+    remapOrderJumps(s, orderMap);
     s.channels = std::clamp(std::max(chans, used), 1, 32);
     for (auto& pat : s.patterns) {
         if (s.channels == 32) break;
@@ -980,13 +1017,16 @@ Song loadIt(const std::vector<uint8_t>& data) {
         throw Fail("bad IT counts");
     int len = 0;
     bool ended = false;
+    std::vector<uint8_t> rawOrders;
     for (int i = 0; i < ordNum; ++i) {
         uint8_t o = r.u8();
+        rawOrders.push_back(o);
         if (o == 255) ended = true;
-        if (ended || o == 254) continue;
+        if (ended || o >= 254) continue;
         if (len < 256) s.order[len++] = o;
     }
     s.length = std::max(1, len);
+    const std::vector<int> orderMap = buildOrderMap(rawOrders);
     std::vector<uint32_t> insOff(static_cast<size_t>(insNum)), smpOff(static_cast<size_t>(smpNum)),
         patOff(static_cast<size_t>(patNum));
     for (int i = 0; i < insNum; ++i) insOff[static_cast<size_t>(i)] = r.u32();
@@ -1184,11 +1224,12 @@ Song loadIt(const std::vector<uint8_t>& data) {
             }
             if (gotI) c.instrument = ins;
             if (gotV) mapItVol(c, vol);
-            if (gotF) mapSt3Fx(c, fx, param);
+            if (gotF) mapSt3Fx(c, fx, param, true);
             if (gotN || gotI) used = std::max(used, ch + 1);
         }
         s.patterns[static_cast<size_t>(pi)] = std::move(wide);
     }
+    remapOrderJumps(s, orderMap);
     int unmuted = 1;
     for (int i = 0; i < 64; ++i) {
         if ((pans[i] & 0x80) == 0) unmuted = i + 1;

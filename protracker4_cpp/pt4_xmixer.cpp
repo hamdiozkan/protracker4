@@ -106,7 +106,7 @@ void Mixer::openPt4(bool patternMode, int pattern, int order, int row) {
         }
         if (!s) return;
     }
-    pt4_set_loop(s, 1);
+    pt4_set_loop(s, (patternMode || songLoop_) ? 1 : 0);
     pt4_set_option(s, PT4_OPT_MASTER_VOL, 64);
     pt4_set_option(s, PT4_OPT_START_ROW0, 1);
     pt4_set_tap_mask(s, 0xFFFFFFFFu);
@@ -122,6 +122,7 @@ void Mixer::setSong(std::shared_ptr<Song> song) {
     closePt4();
     song_ = std::move(song);
     playing_ = false;
+    songEnded_ = false;
     tailFrames_ = 0;
     live_.clear();
     std::fill(std::begin(vu_), std::end(vu_), 0.0f);
@@ -160,11 +161,17 @@ void Mixer::start(bool patternMode, int pattern, int order, int row) {
     loopSticky_ = 0;
     pendingBreak_ = -1;
     pendingJump_ = -1;
+    songEnded_ = false;
+    visitedOrders_.assign(song_ ? std::max(0, song_->length) : 0, 0);
     if (song_) {
         speed_ = std::max(1, song_->speed);
         bpm_ = std::max(32, song_->bpm);
         global_ = song_->globalVolume;
         if (!patternMode_ && order_ >= song_->length) order_ = 0;
+        // start / seek: orders up to the start order count as played, so a backward Bxx at the
+        // song end still ends the song after the user skipped forward (playlist / radio mode)
+        if (!patternMode_)
+            for (int o = 0; o <= order_ && o < int(visitedOrders_.size()); ++o) visitedOrders_[o] = 1;
         const Pattern* p = currentPattern();
         const int rows = p ? std::max(1, p->rows) : 64;
         row_ = std::clamp(row_, 0, rows - 1);
@@ -198,6 +205,15 @@ void Mixer::stop() {
 bool Mixer::playing() const {
     std::lock_guard<std::mutex> lock(mu_);
     return playing_;
+}
+void Mixer::setSongLoop(bool loop) {
+    std::lock_guard<std::mutex> lock(mu_);
+    songLoop_ = loop;
+    if (pt4Song_) pt4_set_loop(pt4Song_, (patternMode_ || songLoop_) ? 1 : 0);
+}
+bool Mixer::songEnded() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return songEnded_;
 }
 int Mixer::row() const {
     std::lock_guard<std::mutex> lock(mu_);
@@ -302,9 +318,9 @@ float Mixer::master() const {
 }
 void Mixer::pushScope(float left, float right, const float* tracks) {
     if (scopeL_.empty()) {
-        scopeL_.assign(240, 0.0f);
-        scopeR_.assign(240, 0.0f);
-        for (auto& t : scopeC_) t.assign(240, 0.0f);
+        scopeL_.assign(512, 0.0f);
+        scopeR_.assign(512, 0.0f);
+        for (auto& t : scopeC_) t.assign(512, 0.0f);
     }
     scopeL_[static_cast<size_t>(scopeAt_)] = left;
     scopeR_[static_cast<size_t>(scopeAt_)] = right;
@@ -766,9 +782,16 @@ void Mixer::advanceRow() {
     }
     if (jp >= 0 || br >= 0) {
         if (!patternMode_) {
-            if (jp >= 0) order_ = jp;
-            else ++order_;
+            int nextOrder = (jp >= 0) ? jp : (order_ + 1);
+            if (!songLoop_ && (nextOrder >= song_->length ||
+                (nextOrder >= 0 && nextOrder < int(visitedOrders_.size()) && visitedOrders_[nextOrder] != 0))) {
+                playing_ = false;
+                songEnded_ = true;
+                return;
+            }
+            order_ = nextOrder;
             if (order_ >= song_->length) order_ = song_->restart;
+            if (order_ >= 0 && order_ < int(visitedOrders_.size())) visitedOrders_[order_] = 1;
             row_ = std::max(0, br);
         } else {
             row_ = std::max(0, br);
@@ -783,8 +806,16 @@ void Mixer::advanceRow() {
     if (row_ >= rows) {
         row_ = 0;
         if (!patternMode_) {
-            ++order_;
+            int nextOrder = order_ + 1;
+            if (!songLoop_ && (nextOrder >= song_->length ||
+                (nextOrder >= 0 && nextOrder < int(visitedOrders_.size()) && visitedOrders_[nextOrder] != 0))) {
+                playing_ = false;
+                songEnded_ = true;
+                return;
+            }
+            order_ = nextOrder;
             if (order_ >= song_->length) order_ = song_->restart;
+            if (order_ >= 0 && order_ < int(visitedOrders_.size())) visitedOrders_[order_] = 1;
             if (loopSticky_ > 0) {
                 const Pattern* next = currentPattern();
                 const int nr = next ? next->rows : 64;
@@ -1116,7 +1147,13 @@ void Mixer::render(int16_t* out, int frames, int rate) {
             }
             seconds_ += double(got) / double(rate_);
             done += chunk;
-            if (got < static_cast<size_t>(chunk)) break;
+            if (got < static_cast<size_t>(chunk)) {
+                if (!songLoop_ && !patternMode_) {
+                    playing_ = false;
+                    songEnded_ = true;
+                }
+                break;
+            }
         }
         int ord = 0, r = 0;
         pt4_position(pt4Song_, &ord, &r);

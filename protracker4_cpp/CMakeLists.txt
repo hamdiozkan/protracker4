@@ -48,6 +48,7 @@ set(PROTRACKER_SOURCES
     pt4_modformats.cpp
     pt4_xsong.cpp
     pt4_xmixer.cpp
+    pt4_plughost.cpp
     pt4_resource.rc
 )
 
@@ -63,10 +64,20 @@ target_link_libraries(ProTracker41_Native PRIVATE
     shell32
     comdlg32
     ole32
+    advapi32
     winhttp
 )
 
 if(MSVC)
     target_compile_options(ProTracker41_Native PRIVATE /W3 /O2 /EHsc /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS)
     target_link_options(ProTracker41_Native PRIVATE /STACK:8388608)
+endif()
+
+# 32-bit VST2 plugins run in pt4-pluginserver32.exe (built with a 32-bit MinGW, see build_all.bat;
+# a prebuilt copy sits in pluginserver/). It has to sit next to ProTracker41_Native.exe.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/pluginserver/pt4-pluginserver32.exe")
+    add_custom_command(TARGET ProTracker41_Native POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/pluginserver/pt4-pluginserver32.exe"
+                $<TARGET_FILE_DIR:ProTracker41_Native>)
 endif()

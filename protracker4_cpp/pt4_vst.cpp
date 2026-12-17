@@ -1,5 +1,7 @@
 #include "pt4_vst.h"
 #include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -9,106 +11,52 @@
 #include <thread>
 #include <sstream>
 #include "pt4_dsp.h"
-#ifdef PT4_ANDROID
-typedef void* HMODULE;
-#else
+#include <deque>
+#include <functional>
+#include "pt4_plughost.h"
 #include <objbase.h>
-#endif
 
 namespace fs = std::filesystem;
 
 // ---------------------------------------------------------------------------------------------
-// Minimal VST 2.x ABI (same layout as the public "aeffect.h"/"aeffectx.h" structures)
+// MIDI queue entry (VST2 layout, kept for the built-in processors and the plugin back end)
 // ---------------------------------------------------------------------------------------------
 namespace {
-struct AEffect;
-typedef intptr_t (*HostCb)(AEffect*, int32_t, int32_t, intptr_t, void*, float);
-typedef intptr_t (*Dispatcher)(AEffect*, int32_t, int32_t, intptr_t, void*, float);
-typedef void (*ProcessF)(AEffect*, float**, float**, int32_t);
-typedef void (*SetParam)(AEffect*, int32_t, float);
-typedef float (*GetParam)(AEffect*, int32_t);
-struct AEffect {
-    int32_t magic;
-    Dispatcher dispatcher;
-    ProcessF process;
-    SetParam setParameter;
-    GetParam getParameter;
-    int32_t numPrograms, numParams, numInputs, numOutputs, flags;
-    intptr_t resvd1, resvd2;
-    int32_t initialDelay, realQualities, offQualities;
-    float ioRatio;
-    void* object;
-    void* user;
-    int32_t uniqueID, version;
-    ProcessF processReplacing;
-    void* processDoubleReplacing;
-    char future[56];
-};
-struct ERect { int16_t top, left, bottom, right; };
 struct VstMidiEvent {
     int32_t type, byteSize, deltaFrames, flags, noteLength, noteOffset;
     char midiData[4];
     char detune, noteOffVelocity, reserved1, reserved2;
 };
-struct VstEventsN { int32_t numEvents; intptr_t reserved; VstMidiEvent* events[512]; };
-struct VstTimeInfo {
-    double samplePos, sampleRate, nanoSeconds, ppqPos, tempo, barStartPos, cycleStartPos, cycleEndPos;
-    int32_t timeSigNumerator, timeSigDenominator, smpteOffset, smpteFrameRate, samplesToNextClock, flags;
-};
-enum {
-    kMagic = 0x56737450, // 'VstP'
-    effOpen = 0, effClose = 1, effGetProgram = 3, effSetProgram = 4, effSetSampleRate = 10, effSetBlockSize = 11, effMainsChanged = 12,
-    effEditGetRect = 13, effEditOpen = 14, effEditClose = 15, effEditIdle = 19, effGetChunk = 23, effSetChunk = 24,
-    effProcessEvents = 25, effGetEffectName = 45, effGetVendorString = 47, effGetProductString = 48,
-    effCanDo = 51, effStartProcess = 71, effStopProcess = 72,
-    flagHasEditor = 1, flagReplacing = 16, flagChunks = 32, flagIsSynth = 256,
-    amVersion = 1, amCurrentId = 2, amIdle = 3, amGetTime = 7, amGetSampleRate = 16, amGetBlockSize = 17,
-    amGetVendorString = 32, amGetProductString = 33, amGetVendorVersion = 34, amCanDo = 37, amGetLanguage = 38
-};
-VstTimeInfo g_time;
 int g_tempo = 125;
 double g_sr = 48000.0;
+const wchar_t* kEditorClass = L"PT4PluginEditor"; // window class of pt4_plughost editors
 
-intptr_t hostCallback(AEffect*, int32_t op, int32_t, intptr_t, void* ptr, float) {
-    switch (op) {
-    case amVersion: return 2400;
-    case amCurrentId: return 0;
-    case amIdle: return 0;
-    case amGetTime:
-        std::memset(&g_time, 0, sizeof(g_time));
-        g_time.sampleRate = g_sr; g_time.tempo = g_tempo; g_time.timeSigNumerator = 4; g_time.timeSigDenominator = 4;
-        g_time.flags = (1 << 10) | (1 << 13); // tempo valid, time sig valid
-        return (intptr_t)&g_time;
-    case amGetSampleRate: return (intptr_t)g_sr;
-    case amGetBlockSize: return 1024;
-    case amGetVendorString:
-        if (!ptr) return 0;
-#ifdef PT4_ANDROID
-        std::strcpy((char*)ptr, "ProTracker 4.1 Native");
-#else
-        std::strcpy((char*)ptr, "Protracker 4.1 Windows Edition");
-#endif
-        return 1;
-    case amGetProductString: if (!ptr) return 0; std::strcpy((char*)ptr, "PT4 VST Host"); return 1;
-    case amGetVendorVersion: return 1;
-    case amGetLanguage: return 1;
-    case amCanDo: {
-        const char* s = (const char*)ptr;
-        if (!s) return 0;
-        if (!std::strcmp(s, "sendVstEvents") || !std::strcmp(s, "sendVstMidiEvent") || !std::strcmp(s, "sizeWindow") ||
-            !std::strcmp(s, "receiveVstTimeInfo")) return 1;
-        return 0; }
+// id of an assignment: a VST2 dll path, or "vst3:<class id hex>:<path of the .vst3>"
+bool parseId(const std::string& id, int& kind, std::string& path, uint8_t cid[16]) {
+    std::memset(cid, 0, 16);
+    if (id.compare(0, 5, "vst3:") == 0 && id.size() > 5 + 32 + 1 && id[5 + 32] == ':') {
+        kind = 2;
+        pt4ph::parseCid(id.substr(5, 32), cid);
+        path = id.substr(5 + 33);
+        return true;
     }
-    return 0;
+    kind = 1;
+    path = id;
+    return true;
+}
 }
 
-const wchar_t* kEditorClass = L"PT4VstEditor";
+// plugins without chunks are restored from "program + parameters": the program index matters
+static bool usesProgramIndex(const PT4Vst::Plugin* p);
+
+std::string PT4VstInfo::id() const {
+    if (kind == 2) return "vst3:" + pt4ph::hexCid(cid) + ":" + path;
+    return path;
 }
 
 // ---------------------------------------------------------------------------------------------
 struct PT4Vst::Plugin {
-    HMODULE mod = nullptr;
-    AEffect* fx = nullptr;
+    std::unique_ptr<pt4ph::Instance> inst; // VST2 (64-bit or bridged 32-bit) / VST3
     PT4Proc* proc = nullptr;   // built-in synth / SoundFont / effect (path starts with "fx:", "synth:", "sf2:")
     std::string path, name;
     bool synth = false;
@@ -116,39 +64,57 @@ struct PT4Vst::Plugin {
     bool isFx = false;
     std::vector<float> in[2], out[2];
     std::vector<VstMidiEvent> evs;
-    HWND editor = nullptr;
     int numIn = 2, numOut = 2;
     bool wasActive = false;
     bool started = false;
     int live = 0; // frames left until a live instrument is considered silent
 
-    intptr_t disp(int32_t op, int32_t idx = 0, intptr_t val = 0, void* ptr = nullptr, float opt = 0.f) {
-        return fx ? fx->dispatcher(fx, op, idx, val, ptr, opt) : 0;
+    bool ext() const {
+        return inst != nullptr;
     }
 };
 
-#ifndef PT4_ANDROID
-static LRESULT CALLBACK EditorProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    PT4Vst::Plugin* p = (PT4Vst::Plugin*)GetWindowLongPtrW(h, GWLP_USERDATA);
-    switch (m) {
-    case WM_TIMER:
-        if (p && p->fx) p->disp(effEditIdle);
-        return 0;
-    case WM_CLOSE:
-        KillTimer(h, 1);
-        if (p && p->fx) { p->disp(effEditClose); p->editor = nullptr; PT4Vst::get().noteEditorClosed(); }
-        DestroyWindow(h);
-        return 0;
-    }
-    return DefWindowProcW(h, m, w, l);
-}
-#endif
-
 PT4Vst& PT4Vst::get() { static PT4Vst inst; return inst; }
-PT4Vst::PT4Vst() {}
+PT4Vst::PT4Vst() {
+    pt4ph::setEditorClosedCallback([]() { PT4Vst::get().noteEditorClosed(); });
+}
 PT4Vst::~PT4Vst() {}
 
 // ---------------------------------------------------------------------------------------------
+void PT4Vst::refreshPresetNames() {
+    // instances replaced by a background load are closed here, on the UI thread: so the instances
+    // read below cannot be destroyed meanwhile (every other destroy runs on this thread too)
+    std::vector<Plugin*> dead;
+    std::vector<std::pair<int, Plugin*>> todo;
+    {
+        std::lock_guard<std::mutex> lk(m_mx);
+        dead.swap(m_deferredTrash);
+        for (int s = 0; s < 64; ++s) {
+            if (m_instPath[s].empty() || pt4_is_internal(m_instPath[s])) { m_presetName[s].clear(); continue; }
+            Plugin* p = (m_live[s] && m_live[s]->path == m_instPath[s] && m_live[s]->inst) ? m_live[s] : nullptr;
+            if (!p) for (Plugin* i : m_insts) if (i->sample == s && i->path == m_instPath[s] && i->inst) { p = i; break; }
+            if (p) todo.emplace_back(s, p); // not loaded yet: keep the last name
+        }
+    }
+    for (Plugin* d : dead) destroy(d);
+    // as FT3: asked without the audio lock, a slow plugin GUI must not hold up the sound
+    for (auto& t : todo) m_presetName[t.first] = pt4ph::presetNameOf(*t.second->inst);
+}
+
+bool PT4Vst::lookup(const std::string& id, PT4VstInfo& out) const {
+    std::lock_guard<std::mutex> lk(m_listMx);
+    for (const PT4VstInfo& i : m_plugins) if (i.id() == id) { out = i; return true; }
+    return false;
+}
+
+std::string PT4Vst::nameOf(const std::string& id) const {
+    PT4VstInfo i;
+    if (lookup(id, i)) return i.name;
+    int kind = 1; std::string path; uint8_t cid[16];
+    parseId(id, kind, path, cid);
+    return fs::path(path).stem().string();
+}
+
 PT4Vst::Plugin* PT4Vst::loadPlugin(const std::string& path, bool forScan) {
     if (pt4_is_internal(path)) {
         PT4Proc* pr = pt4_proc_create(path, g_sr);
@@ -160,143 +126,164 @@ PT4Vst::Plugin* PT4Vst::loadPlugin(const std::string& path, bool forScan) {
         for (int c = 0; c < 2; ++c) { p->in[c].assign(1024, 0.f); p->out[c].assign(1024, 0.f); }
         return p;
     }
-#ifdef PT4_ANDROID
-    (void)forScan;
-    m_error = "VST plugins are not available on Android";
-    return nullptr;
-#else
-    // dependencies that sit next to the plugin must be found as well
-    HMODULE mod = LoadLibraryExA(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (!mod) { m_error = "can't load " + path + " (error " + std::to_string((unsigned)GetLastError()) + ")"; return nullptr; }
-    typedef AEffect* (*EntryFn)(HostCb);
-    EntryFn entry = (EntryFn)GetProcAddress(mod, "VSTPluginMain");
-    if (!entry) entry = (EntryFn)GetProcAddress(mod, "main");
-    if (!entry) { FreeLibrary(mod); m_error = "no VST2 entry in " + path; return nullptr; }
-    AEffect* fx = entry(hostCallback);
-    if (!fx || fx->magic != kMagic || !fx->dispatcher) { FreeLibrary(mod); m_error = "not a VST2 plugin: " + path; return nullptr; }
+    int kind = 1; std::string file; uint8_t cid[16];
+    parseId(path, kind, file, cid);
+    pt4ph::setHostTiming(g_sr, g_tempo);
+    std::string err;
+    std::unique_ptr<pt4ph::Instance> inst = pt4ph::open(kind, file, cid, err);
+    if (!inst) { m_error = err.empty() ? "can't load " + file : err; return nullptr; }
     Plugin* p = new Plugin();
-    p->mod = mod; p->fx = fx; p->path = path;
-    p->disp(effOpen);
-    char nm[256] = "";
-    p->disp(effGetEffectName, 0, 0, nm);
-    if (!nm[0]) p->disp(effGetProductString, 0, 0, nm);
-    p->name = nm[0] ? nm : fs::path(path).stem().string();
-    p->synth = (fx->flags & flagIsSynth) != 0 || (fx->numInputs == 0 && fx->numOutputs > 0);
-    if (forScan) return p;
-    p->numIn = std::max(0, fx->numInputs); p->numOut = std::max(1, fx->numOutputs);
-    p->disp(effSetSampleRate, 0, 0, nullptr, (float)g_sr);
-    p->disp(effSetBlockSize, 0, 1024);
-    p->disp(effMainsChanged, 0, 1);
-    p->disp(effStartProcess);
-    p->started = true;
+    p->inst = std::move(inst);
+    p->path = path;
+    PT4VstInfo info;
+    if (lookup(path, info)) { p->name = info.name; p->synth = info.synth; }
+    else { p->name = fs::path(file).stem().string(); p->synth = false; }
+    (void)forScan;
     for (int c = 0; c < 2; ++c) { p->in[c].assign(1024, 0.f); p->out[c].assign(1024, 0.f); }
     return p;
-#endif
 }
 
 void PT4Vst::destroy(Plugin* p) {
     if (!p) return;
-#ifndef PT4_ANDROID
-    if (p->editor) SendMessageW(p->editor, WM_CLOSE, 0, 0);
-#endif
     delete p->proc;
-    if (p->fx) {
-        if (p->started) {
-            p->disp(effStopProcess);
-            p->disp(effMainsChanged, 0, 0);
-        }
-        p->disp(effClose);
-    }
-#ifndef PT4_ANDROID
-    if (p->mod) FreeLibrary(p->mod);
-#endif
+    if (p->inst) pt4ph::forgetPresetState(p->inst.get());
+    p->inst.reset(); // closes the editor, stops the plugin, unloads it / ends the 32-bit server
     delete p;
 }
 
 // ---------------------------------------------------------------------------------------------
-#ifdef PT4_ANDROID
-void PT4Vst::scan(bool) {
-    m_scanned = true; m_plugins.clear(); m_scanLog.clear();
-    m_scanSummary = "VST PLUGINS ARE NOT AVAILABLE ON ANDROID";
-}
-#else
-// 0 = unreadable, 32 or 64 = machine type of a PE file
-static int peBits(const std::string& path) {
-    FILE* f = fopen(path.c_str(), "rb");
-    if (!f) return 0;
-    unsigned char h[64];
-    int bits = 0;
-    if (fread(h, 1, 64, f) == 64 && h[0] == 'M' && h[1] == 'Z') {
-        uint32_t off = h[0x3c] | (h[0x3d] << 8) | (h[0x3e] << 16) | ((uint32_t)h[0x3f] << 24);
-        unsigned char pe[6];
-        if (fseek(f, (long)off, SEEK_SET) == 0 && fread(pe, 1, 6, f) == 6 && pe[0] == 'P' && pe[1] == 'E') {
-            unsigned m = pe[4] | (pe[5] << 8);
-            bits = (m == 0x8664 || m == 0xAA64) ? 64 : (m == 0x14c ? 32 : 0);
-        }
-    }
-    fclose(f);
-    return bits;
+// plugin list: VST2 .dll (64-bit and 32-bit) in the VST folder, VST3 in the VST folder and in
+// C:\Program Files\Common Files\VST3. Every file is tried in a child process (pt4ph::scanFileIsolated).
+static const char* kVstCache = "pt4_vstcache.txt";
+
+int PT4Vst::scanChild() { return pt4ph::scanChild(); }
+
+static void sortPlugins(std::vector<PT4VstInfo>& v) {
+    std::sort(v.begin(), v.end(), [](const PT4VstInfo& a, const PT4VstInfo& b) {
+        std::string la = a.name, lb = b.name;
+        for (char& c : la) c = (char)tolower((unsigned char)c);
+        for (char& c : lb) c = (char)tolower((unsigned char)c);
+        return la < lb;
+    });
 }
 
-void PT4Vst::scan(bool force) {
-    if (m_scanned && !force) return;
-    m_plugins.clear();
-    m_scanned = true;
-    m_scanLog.clear();
-    m_scanSummary.clear();
-    if (m_folder.empty() || !fs::exists(m_folder)) { m_scanSummary = "VST FOLDER NOT FOUND"; return; }
-    const int hostBits = (int)(sizeof(void*) * 8);
-    // cache: path|synth|name
-    std::string cacheFile = "pt4_vstcache.txt";
-    std::set<std::string> known;
-    if (!force) {
-        std::ifstream c(cacheFile);
-        std::string l;
-        while (std::getline(c, l)) {
+static bool readCache(std::vector<PT4VstInfo>& out) {
+    std::ifstream c(kVstCache);
+    if (!c) return false;
+    std::string l;
+    while (std::getline(c, l)) {
+        while (!l.empty() && (l.back() == '\r' || l.back() == '\n')) l.pop_back();
+        if (l.empty() || l[0] == '#') continue;
+        PT4VstInfo i;
+        if (l.find('\t') != std::string::npos) { // kind \t synth \t cid \t name \t path
+            std::vector<std::string> f; std::string cur;
+            for (char ch : l) { if (ch == '\t') { f.push_back(cur); cur.clear(); } else cur.push_back(ch); }
+            f.push_back(cur);
+            if (f.size() < 5) continue;
+            i.kind = std::atoi(f[0].c_str()); i.synth = f[1] == "1"; pt4ph::parseCid(f[2], i.cid); i.name = f[3]; i.path = f[4];
+            if (i.kind != 1 && i.kind != 2) continue;
+        } else { // old cache: path|synth|name (VST2)
             size_t a = l.find('|'), b = l.find('|', a + 1);
             if (a == std::string::npos || b == std::string::npos) continue;
-            PT4VstInfo i; i.path = l.substr(0, a); i.synth = l.substr(a + 1, b - a - 1) == "1"; i.name = l.substr(b + 1);
-            if (i.path.compare(0, m_folder.size(), m_folder) == 0 && fs::exists(i.path)) { m_plugins.push_back(i); known.insert(i.path); }
+            i.path = l.substr(0, a); i.synth = l.substr(a + 1, b - a - 1) == "1"; i.name = l.substr(b + 1); i.kind = 1;
         }
+        std::error_code ec;
+        if (fs::exists(i.path, ec)) out.push_back(i);
     }
-    int dlls = 0, wrongBits = 0, vst3 = 0, failed = 0;
-    int plugBits = 0;
-    try {
-        for (auto& e : fs::recursive_directory_iterator(m_folder, fs::directory_options::skip_permission_denied)) {
-            if (!e.is_regular_file()) continue;
-            std::string ext = e.path().extension().string();
-            for (auto& ch : ext) ch = (char)tolower((unsigned char)ch);
-            if (ext == ".vst3") { ++vst3; m_scanLog += e.path().string() + ": VST3 is not supported (VST2 .dll only)\n"; continue; }
-            if (ext != ".dll") continue;
-            std::string p = e.path().string();
-            if (known.count(p)) continue;
-            ++dlls;
-            int bits = peBits(p);
-            if (bits && bits != hostBits) {
-                ++wrongBits; plugBits = bits;
-                m_scanLog += p + ": " + std::to_string(bits) + "-bit plugin, but this program is " + std::to_string(hostBits) + "-bit\n";
-                continue;
-            }
-            Plugin* pl = loadPlugin(p, true);
-            if (!pl) { ++failed; m_scanLog += p + ": " + m_error + "\n"; continue; }
-            PT4VstInfo i; i.path = p; i.name = pl->name; i.synth = pl->synth;
-            m_plugins.push_back(i);
-            destroy(pl);
-        }
-    } catch (...) { m_scanLog += "scan aborted by an exception\n"; }
-    std::sort(m_plugins.begin(), m_plugins.end(), [](const PT4VstInfo& a, const PT4VstInfo& b) { return a.name < b.name; });
-    std::ofstream c(cacheFile);
-    for (auto& i : m_plugins) c << i.path << "|" << (i.synth ? 1 : 0) << "|" << i.name << "\n";
-    c.close();
-    if (!m_scanLog.empty()) { std::ofstream lg("pt4_vst_log.txt"); lg << m_scanLog; }
-    if (m_plugins.empty()) {
-        if (wrongBits) m_scanSummary = std::to_string(plugBits) + "-BIT PLUGIN, PROGRAM IS " + std::to_string(hostBits) + "-BIT";
-        else if (vst3 && !dlls) m_scanSummary = "ONLY VST3 FOUND (NOT SUPPORTED)";
-        else if (failed) m_scanSummary = "PLUGIN LOAD FAILED: SEE pt4_vst_log.txt";
-        else m_scanSummary = "NO .DLL FOUND IN VST FOLDER";
-    }
+    return true;
 }
-#endif
+
+void PT4Vst::scan(bool force, const std::function<void(const ScanEvent&)>& progress, std::vector<PT4VstInfo>* added) {
+    if (m_scanned && !force) return;
+    if (!force) {
+        std::vector<PT4VstInfo> cached;
+        if (readCache(cached)) {
+            sortPlugins(cached);
+            std::lock_guard<std::mutex> lk(m_listMx);
+            m_plugins = cached;
+            m_scanned = true;
+            m_scanSummary = cached.empty() ? "NO PLUGINS IN THE LIST: SAVE PATHS TO SCAN" : "";
+            return;
+        }
+    }
+    std::vector<PT4VstInfo> before;
+    { std::lock_guard<std::mutex> lk(m_listMx); before = m_plugins; }
+
+    // 1. collect the files
+    std::vector<std::pair<std::string, int>> files;
+    std::set<std::string> seen;
+    auto walk = [&](const std::string& folder, bool dlls) {
+        std::error_code ec;
+        if (folder.empty() || !fs::is_directory(folder, ec)) return;
+        for (fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec), end;
+             !ec && it != end && files.size() < 600; it.increment(ec)) {
+            std::error_code iec;
+            const bool dir = it->is_directory(iec);
+            if (!dir && !it->is_regular_file(iec)) continue;
+            std::string ext = it->path().extension().string();
+            for (auto& ch : ext) ch = (char)tolower((unsigned char)ch);
+            int kind = 0;
+            if (ext == ".vst3") kind = 2;
+            else if (ext == ".dll" && dlls && !dir) kind = 1;
+            if (!kind) continue;
+            if (dir) it.disable_recursion_pending(); // a VST3 bundle folder
+            std::string p = it->path().string();
+            std::string key = p; for (auto& ch : key) ch = (char)tolower((unsigned char)ch);
+            if (seen.insert(key).second) files.emplace_back(p, kind);
+        }
+    };
+    walk(m_folder, true);
+    walk(pt4ph::vst3Folder(), false);
+
+    // 2. try them one by one
+    std::ofstream lg("pt4_vst_log.txt", std::ios::trunc);
+    UINT prevMode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+    std::vector<pt4ph::ScanItem> items;
+    const int total = (int)files.size();
+    for (int i = 0; i < total; ++i) {
+        ScanEvent ev;
+        ev.index = i; ev.total = total; ev.file = files[(size_t)i].first;
+        if (progress) progress(ev);
+        ev.result = pt4ph::scanFileIsolated(files[(size_t)i].first, files[(size_t)i].second, lg, items);
+        if (progress) progress(ev);
+    }
+    SetErrorMode(prevMode);
+
+    std::vector<PT4VstInfo> list;
+    for (const pt4ph::ScanItem& it : items) {
+        PT4VstInfo i;
+        i.path = it.path; i.name = it.name; i.kind = it.kind; i.synth = it.synth;
+        std::memcpy(i.cid, it.cid, 16);
+        list.push_back(i);
+    }
+    sortPlugins(list);
+    if (added) {
+        added->clear();
+        for (const PT4VstInfo& f : list) {
+            bool known = false;
+            for (const PT4VstInfo& b : before) if (b.id() == f.id()) { known = true; break; }
+            if (!known) added->push_back(f);
+        }
+    }
+    {
+        std::ofstream c(kVstCache, std::ios::trunc);
+        c << "# PT4 plugin list v2: kind(1 VST2, 2 VST3) synth cid name path\n";
+        for (const PT4VstInfo& p : list) {
+            std::string nm = p.name;
+            for (char& ch : nm) if (ch == '\t' || ch == '\n' || ch == '\r') ch = ' ';
+            c << p.kind << '\t' << (p.synth ? 1 : 0) << '\t' << pt4ph::hexCid(p.cid) << '\t' << nm << '\t' << p.path << '\n';
+        }
+    }
+    int si = 0, sf = 0, ti = 0, tf = 0;
+    for (const PT4VstInfo& p : list) { if (p.kind == 1) (p.synth ? si : sf)++; else (p.synth ? ti : tf)++; }
+    std::string summary = "VST2 " + std::to_string(si) + " INST / " + std::to_string(sf) + " FX, VST3 " +
+                          std::to_string(ti) + " INST / " + std::to_string(tf) + " FX";
+    std::lock_guard<std::mutex> lk(m_listMx);
+    m_plugins = std::move(list);
+    m_scanned = true;
+    m_scanLog.clear();
+    m_scanSummary = total == 0 ? "NO .DLL / .VST3 FOUND" : summary;
+}
 
 // ---------------------------------------------------------------------------------------------
 bool PT4Vst::hasAssignments() const {
@@ -307,7 +294,7 @@ bool PT4Vst::hasAssignments() const {
 
 void PT4Vst::setInstrument(int s, const std::string& path) {
     if (s < 0 || s >= 64) return;
-    m_instPath[s] = path; m_instState[s].clear(); m_instProgram[s] = -1;
+    m_instPath[s] = path; m_instState[s].clear(); m_instProgram[s] = -1; m_presetName[s].clear();
 }
 void PT4Vst::setTrackFx(int t, const std::string& path) {
     if (t < 0 || t >= 32) return;
@@ -375,13 +362,13 @@ void PT4Vst::prepare(const PT4Tracker& tr) {
         std::lock_guard<std::mutex> lk(m_mx);
         for (int s = 0; s < 64; ++s) {
             Plugin* lv = m_live[s];
-            if (!lv || lv->path != m_instPath[s] || !(lv->proc || lv->fx)) continue;
+            if (!lv || lv->path != m_instPath[s] || !(lv->proc || lv->ext())) continue;
             std::vector<uint8_t> cur;
             captureState(lv, cur);
             if (!cur.empty() && cur != m_instState[s]) { m_instState[s] = cur; stale[s] = true; }
-            if (lv->fx && !(lv->fx->flags & flagChunks) && lv->fx->numPrograms > 0) {
-                int prog = (int)lv->disp(effGetProgram);
-                if (prog >= 0 && prog < lv->fx->numPrograms && prog != m_instProgram[s]) {
+            if (usesProgramIndex(lv)) {
+                int prog = lv->inst->program();
+                if (prog >= 0 && prog < lv->inst->programCount() && prog != m_instProgram[s]) {
                     m_instProgram[s] = prog;
                     stale[s] = true;
                 }
@@ -409,9 +396,8 @@ void PT4Vst::prepare(const PT4Tracker& tr) {
         if (!p) continue;
         p->sample = n.first; p->track = n.second;
         applyState(p, m_instState[n.first]);
-        if (p->fx && !(p->fx->flags & flagChunks) && p->fx->numPrograms > 0 &&
-            m_instProgram[n.first] >= 0 && m_instProgram[n.first] < p->fx->numPrograms) {
-            p->disp(effSetProgram, 0, m_instProgram[n.first]);
+        if (usesProgramIndex(p) && m_instProgram[n.first] >= 0 && m_instProgram[n.first] < p->inst->programCount()) {
+            p->inst->setProgram(m_instProgram[n.first]);
         }
         newInst.push_back(p);
     }
@@ -456,37 +442,40 @@ void PT4Vst::captureState(Plugin* p, std::vector<uint8_t>& out) {
         }
         return;
     }
-    if (!p || !p->fx) return;
-    if (p->fx->flags & flagChunks) {
-        void* d0 = nullptr;
-        intptr_t n0 = p->disp(effGetChunk, 0, 0, &d0);
-        void* d1 = nullptr;
-        intptr_t n1 = p->disp(effGetChunk, 1, 0, &d1);
-        if ((n0 > 0 && d0) || (n1 > 0 && d1)) {
-            int32_t prog = (p->fx->numPrograms > 0) ? (int32_t)p->disp(effGetProgram) : -1;
-            uint32_t sz0 = (n0 > 0 && d0) ? (uint32_t)n0 : 0;
-            uint32_t sz1 = (n1 > 0 && d1) ? (uint32_t)n1 : 0;
+    if (!p || !p->inst) return;
+    pt4ph::Instance& in = *p->inst;
+    if (in.usesChunks()) {
+        // "PT4K": program, bank chunk, program chunk (VST3 / 32-bit: the state blob as bank chunk)
+        std::vector<uint8_t> c0 = in.bankChunk();
+        std::vector<uint8_t> c1 = in.programChunk();
+        if (!c0.empty() || !c1.empty()) {
+            int32_t prog = in.programCount() > 0 ? (int32_t)in.program() : -1;
+            uint32_t sz0 = (uint32_t)c0.size(), sz1 = (uint32_t)c1.size();
             out.resize(16 + sz0 + sz1);
             std::memcpy(out.data(), "PT4K", 4);
             std::memcpy(out.data() + 4, &prog, 4);
             std::memcpy(out.data() + 8, &sz0, 4);
             std::memcpy(out.data() + 12, &sz1, 4);
-            if (sz0) std::memcpy(out.data() + 16, d0, sz0);
-            if (sz1) std::memcpy(out.data() + 16 + sz0, d1, sz1);
+            if (sz0) std::memcpy(out.data() + 16, c0.data(), sz0);
+            if (sz1) std::memcpy(out.data() + 16 + sz0, c1.data(), sz1);
             return;
         }
     }
-    // Non-chunk VST2 plugins (or plugins whose effGetChunk returned 0): save program index + all parameters
-    int32_t prog = (p->fx->numPrograms > 0) ? (int32_t)p->disp(effGetProgram) : 0;
-    int32_t np = std::max(0, p->fx->numParams);
+    // no chunk: program index + all parameters ("PT4P")
+    int32_t prog = in.programCount() > 0 ? (int32_t)in.program() : 0;
+    int32_t np = std::max(0, in.paramCount());
     out.resize(12 + (size_t)np * 4);
     std::memcpy(out.data(), "PT4P", 4);
     std::memcpy(out.data() + 4, &prog, 4);
     std::memcpy(out.data() + 8, &np, 4);
     for (int32_t i = 0; i < np; ++i) {
-        float v = p->fx->getParameter ? p->fx->getParameter(p->fx, i) : 0.f;
+        float v = in.getParam(i);
         std::memcpy(out.data() + 12 + (size_t)i * 4, &v, 4);
     }
+}
+
+static bool usesProgramIndex(const PT4Vst::Plugin* p) {
+    return p && p->inst && !p->inst->usesChunks() && p->inst->programCount() > 0;
 }
 
 void PT4Vst::applyState(Plugin* p, const std::vector<uint8_t>& st) {
@@ -495,21 +484,18 @@ void PT4Vst::applyState(Plugin* p, const std::vector<uint8_t>& st) {
             p->proc->setParam(i, (st[(size_t)i * 2] | (st[(size_t)i * 2 + 1] << 8)) / 65535.f);
         return;
     }
-    if (!p || !p->fx || st.empty()) return;
+    if (!p || !p->inst || st.empty()) return;
+    pt4ph::Instance& in = *p->inst;
     if (st.size() >= 12 && std::memcmp(st.data(), "PT4P", 4) == 0) {
         int32_t prog = 0, np = 0;
         std::memcpy(&prog, st.data() + 4, 4);
         std::memcpy(&np, st.data() + 8, 4);
-        if (p->fx->numPrograms > 0 && prog >= 0 && prog < p->fx->numPrograms) {
-            p->disp(effSetProgram, 0, prog);
-        }
-        if (p->fx->setParameter) {
-            int count = std::min(np, p->fx->numParams);
-            for (int i = 0; i < count && (size_t)(12 + (i + 1) * 4) <= st.size(); ++i) {
-                float v = 0.f;
-                std::memcpy(&v, st.data() + 12 + (size_t)i * 4, 4);
-                p->fx->setParameter(p->fx, i, v);
-            }
+        if (in.programCount() > 0 && prog >= 0 && prog < in.programCount()) in.setProgram(prog);
+        int count = std::min(np, in.paramCount());
+        for (int i = 0; i < count && (size_t)(12 + (i + 1) * 4) <= st.size(); ++i) {
+            float v = 0.f;
+            std::memcpy(&v, st.data() + 12 + (size_t)i * 4, 4);
+            in.setParam(i, v);
         }
         return;
     }
@@ -519,36 +505,22 @@ void PT4Vst::applyState(Plugin* p, const std::vector<uint8_t>& st) {
         std::memcpy(&prog, st.data() + 4, 4);
         std::memcpy(&sz0, st.data() + 8, 4);
         std::memcpy(&sz1, st.data() + 12, 4);
-        if ((p->fx->flags & flagChunks) && sz0 > 0 && 16 + (size_t)sz0 <= st.size()) {
-            p->disp(effSetChunk, 0, (intptr_t)sz0, (void*)(st.data() + 16));
-        }
-        if (p->fx->numPrograms > 0 && prog > 0 && prog < p->fx->numPrograms) {
-            p->disp(effSetProgram, 0, prog);
-        }
-        if ((p->fx->flags & flagChunks) && sz1 > 0 && 16 + (size_t)sz0 + (size_t)sz1 <= st.size()) {
-            p->disp(effSetChunk, 1, (intptr_t)sz1, (void*)(st.data() + 16 + sz0));
-        }
+        if (sz0 > 0 && 16 + (size_t)sz0 <= st.size()) in.setBankChunk(st.data() + 16, (int)sz0);
+        if (in.programCount() > 0 && prog > 0 && prog < in.programCount()) in.setProgram(prog);
+        if (sz1 > 0 && 16 + (size_t)sz0 + (size_t)sz1 <= st.size()) in.setProgramChunk(st.data() + 16 + sz0, (int)sz1);
         return;
     }
     if (st.size() >= 8 && std::memcmp(st.data(), "PT4C", 4) == 0) {
         int32_t prog = -1;
         std::memcpy(&prog, st.data() + 4, 4);
-        if ((p->fx->flags & flagChunks) && st.size() > 8) {
-            p->disp(effSetChunk, 0, (intptr_t)(st.size() - 8), (void*)(st.data() + 8));
-        }
-        if (p->fx->numPrograms > 0 && prog >= 0 && prog < p->fx->numPrograms) {
-            p->disp(effSetProgram, 0, prog);
-        }
+        if (st.size() > 8) in.setBankChunk(st.data() + 8, (int)(st.size() - 8));
+        if (in.programCount() > 0 && prog >= 0 && prog < in.programCount()) in.setProgram(prog);
         return;
     }
-    if (!(p->fx->flags & flagChunks)) return;
-    p->disp(effSetChunk, 0, (intptr_t)st.size(), (void*)st.data());
+    if (in.usesChunks()) in.setBankChunk(st.data(), (int)st.size()); // raw chunk of very old files
 }
 
 // ---------------------------------------------------------------------------------------------
-#ifdef PT4_ANDROID
-static bool openEditorWindow(PT4Vst::Plugin*, HWND) { return false; }
-#else
 // Keys typed while a plugin editor has the focus: forwarded to the main window (WM_APP+2 down, WM_APP+3 up)
 // so that the PC keyboard keeps playing the instrument. The main window decides which keys are note keys.
 static HHOOK g_kbHook = nullptr;
@@ -571,45 +543,19 @@ static LRESULT CALLBACK kbHookProc(int code, WPARAM wp, LPARAM lp) {
     return CallNextHookEx(g_kbHook, code, wp, lp);
 }
 
-static bool openEditorWindow(PT4Vst::Plugin* p, HWND owner) {
-    if (!p || !p->fx || !(p->fx->flags & flagHasEditor)) return false;
-    if (owner) g_kbMain = owner;
+static bool openEditorWindow(PT4Vst::Plugin* p, HWND owner, std::string& err) {
+    if (!p || !p->inst) { err = "PLUGIN HAS NO EDITOR"; return false; }
+    if (owner) { g_kbMain = owner; pt4ph::setEditorOwner(owner); }
     if (!g_kbHook) g_kbHook = SetWindowsHookExW(WH_KEYBOARD, kbHookProc, nullptr, GetCurrentThreadId());
-    if (p->editor) { SetForegroundWindow(p->editor); return true; }
-    static bool reg = false;
-    if (!reg) {
-        WNDCLASSW wc = {};
-        wc.lpfnWndProc = EditorProc; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = kEditorClass;
-        wc.hCursor = LoadCursor(nullptr, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
-        RegisterClassW(&wc);
-        reg = true;
+    if (HWND w = (HWND)p->inst->editorWindow()) {
+        if (IsIconic(w)) ShowWindow(w, SW_RESTORE);
+        SetForegroundWindow(w);
+        return true;
     }
-    ERect* r = nullptr;
-    p->disp(effEditGetRect, 0, 0, &r);
-    int w = 400, h = 300;
-    if (r) { w = r->right - r->left; h = r->bottom - r->top; }
-    RECT rc = { 0, 0, w, h };
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    AdjustWindowRect(&rc, style, FALSE);
-    std::wstring title(p->name.begin(), p->name.end());
-    HWND hw = CreateWindowExW(0, kEditorClass, title.c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT,
-                              rc.right - rc.left, rc.bottom - rc.top, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
-    if (!hw) return false;
-    SetWindowLongPtrW(hw, GWLP_USERDATA, (LONG_PTR)p);
-    p->editor = hw;
-    p->disp(effEditOpen, 0, 0, hw);
-    ERect* r2 = nullptr;
-    p->disp(effEditGetRect, 0, 0, &r2);
-    if (r2) {
-        RECT rc2 = { 0, 0, r2->right - r2->left, r2->bottom - r2->top };
-        AdjustWindowRect(&rc2, style, FALSE);
-        SetWindowPos(hw, nullptr, 0, 0, rc2.right - rc2.left, rc2.bottom - rc2.top, SWP_NOMOVE | SWP_NOZORDER);
-    }
-    ShowWindow(hw, SW_SHOW);
-    SetTimer(hw, 1, 40, nullptr);
+    std::string e = p->inst->openEditor();
+    if (!e.empty()) { err = e; return false; }
     return true;
 }
-#endif
 
 bool PT4Vst::openInstrumentEditor(int sample, HWND owner) {
     if (sample < 0 || sample >= 64 || m_instPath[sample].empty()) return false;
@@ -634,21 +580,19 @@ bool PT4Vst::openInstrumentEditor(int sample, HWND owner) {
         destroy(old);
         target = tmp;
     }
-    return openEditorWindow(target, owner);
+    return openEditorWindow(target, owner, m_error);
 }
 
 bool PT4Vst::openFxEditor(int track, HWND owner) {
     Plugin* p = nullptr;
     { std::lock_guard<std::mutex> lk(m_mx); p = (track >= 0 && track < 32) ? m_fxInst[track] : nullptr; }
-    return openEditorWindow(p, owner);
+    return openEditorWindow(p, owner, m_error);
 }
 
 void PT4Vst::closeAllEditors() {
     std::vector<Plugin*> all;
     { std::lock_guard<std::mutex> lk(m_mx); all = m_insts; for (int t = 0; t < 32; ++t) if (m_fxInst[t]) all.push_back(m_fxInst[t]); for (int s = 0; s < 64; ++s) if (m_live[s]) all.push_back(m_live[s]); }
-#ifndef PT4_ANDROID
-    for (Plugin* p : all) if (p->editor) SendMessageW(p->editor, WM_CLOSE, 0, 0);
-#endif
+    for (Plugin* p : all) if (p->inst) p->inst->closeEditor();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -827,9 +771,8 @@ bool PT4Vst::renderSampleSlot(int sample, int midiNote, float seconds, std::vect
     Plugin* p = loadPlugin(path, false);
     if (!p) { g_sr = savedSr; return false; }
     applyState(p, st);
-    if (p->fx && !(p->fx->flags & flagChunks) && p->fx->numPrograms > 0 &&
-        m_instProgram[sample] >= 0 && m_instProgram[sample] < p->fx->numPrograms) {
-        p->disp(effSetProgram, 0, m_instProgram[sample]);
+    if (usesProgramIndex(p) && m_instProgram[sample] >= 0 && m_instProgram[sample] < p->inst->programCount()) {
+        p->inst->setProgram(m_instProgram[sample]);
     }
     size_t total = (size_t)(seconds * rate);
     size_t hold = (size_t)(seconds * 0.72f * rate);
@@ -864,10 +807,7 @@ void PT4Vst::ensureLive(int s) {
         if (m_liveBusy[s] || m_liveFail[s] == path) return;
         m_liveBusy[s] = true;
     }
-    std::thread([this, s, path]() {
-#ifndef PT4_ANDROID
-        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-#endif
+    auto load = [this, s, path](bool onUiThread) {
         Plugin* p = loadPlugin(path);
         if (p) { p->sample = s; p->track = -2; applyState(p, m_instState[s]); }
         Plugin* trash = nullptr;
@@ -878,8 +818,25 @@ void PT4Vst::ensureLive(int s) {
             if (p && m_instPath[s] == path && !(m_live[s] && m_live[s]->path == path)) {
                 trash = m_live[s]; m_live[s] = p;
             } else trash = p; // path changed meanwhile / someone else was faster
+            if (trash && !onUiThread) { m_deferredTrash.push_back(trash); trash = nullptr; } // closed on the UI thread
         }
         if (trash) destroy(trash);
+    };
+    // Native VST2 / VST3 plugins must be created on the UI thread (as FT3 does): many of them (JUCE)
+    // bind their message thread to the creating thread. Created on a worker thread that then ends,
+    // their editor and state calls wait for that dead thread forever and the program locks up.
+    // Built-in processors and 32-bit plugins (separate server process) can load in the background.
+    bool background = pt4_is_internal(path);
+    if (!background) {
+        int kind = 1; std::string file; uint8_t cid[16];
+        parseId(path, kind, file, cid);
+        background = (kind == 1 && pt4ph::isPe32File(file));
+    }
+    if (!background) { load(true); return; }
+    std::thread([load]() {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        load(false);
+        CoUninitialize();
     }).detach();
 }
 
@@ -983,31 +940,32 @@ void PT4Vst::process(Plugin* p, const float* inL, const float* inR, float* outL,
         p->evs.clear();
         return;
     }
-    if (!p || !p->fx || !p->fx->processReplacing) { if (!synth) { std::memcpy(outL, inL, n * 4); std::memcpy(outR, inR, n * 4); } return; }
-    // MIDI first
+    if (!p || !p->inst) { if (!synth) { std::memcpy(outL, inL, n * 4); std::memcpy(outR, inR, n * 4); } else { std::fill(outL, outL + n, 0.f); std::fill(outR, outR + n, 0.f); } return; }
     if (!p->evs.empty()) {
-        VstEventsN evs; evs.numEvents = (int32_t)std::min<size_t>(p->evs.size(), 512); evs.reserved = 0;
         std::stable_sort(p->evs.begin(), p->evs.end(), [](const VstMidiEvent& a, const VstMidiEvent& b) { return a.deltaFrames < b.deltaFrames; });
-        for (int i = 0; i < evs.numEvents; ++i) evs.events[i] = &p->evs[i];
-        p->disp(effProcessEvents, 0, 0, &evs);
+        for (const VstMidiEvent& e : p->evs) {
+            pt4ph::NoteEv ne;
+            ne.offset = std::max(0, std::min((int)n - 1, (int)e.deltaFrames));
+            const uint8_t st = (uint8_t)e.midiData[0], d1 = (uint8_t)e.midiData[1] & 127, d2 = (uint8_t)e.midiData[2] & 127;
+            const int type = st & 0xF0;
+            if (type == 0x90 && d2 > 0) { ne.on = true; ne.midi = d1; ne.vel = d2 / 127.f; }
+            else if (type == 0x80 || type == 0x90) { ne.on = false; ne.midi = d1; ne.vel = 0.f; }
+            else { ne.raw[0] = st; ne.raw[1] = d1; ne.raw[2] = d2; }
+            p->inst->note(ne);
+        }
         p->evs.clear();
     }
-    int nin = std::max(2, p->numIn), nout = std::max(2, p->numOut);
-    std::vector<float*> ins(nin), outs(nout);
-    static thread_local std::vector<float> dummy;
-    if (dummy.size() < n) dummy.assign(n, 0.f);
-    for (int c = 0; c < nin; ++c) ins[c] = c < 2 ? p->in[c].data() : dummy.data();
-    for (int c = 0; c < nout; ++c) outs[c] = c < 2 ? p->out[c].data() : dummy.data();
+    // the plugin may read its inputs in place: give it private copies
+    if (p->in[0].size() < n) { for (int c = 0; c < 2; ++c) { p->in[c].assign(n, 0.f); p->out[c].assign(n, 0.f); } }
     std::memcpy(p->in[0].data(), inL, n * 4); std::memcpy(p->in[1].data(), inR, n * 4);
-    std::fill(p->out[0].begin(), p->out[0].begin() + n, 0.f); std::fill(p->out[1].begin(), p->out[1].begin() + n, 0.f);
-    p->fx->processReplacing(p->fx, ins.data(), outs.data(), (int32_t)n);
-    std::memcpy(outL, p->out[0].data(), n * 4);
-    if (p->numOut >= 2) std::memcpy(outR, p->out[1].data(), n * 4); else std::memcpy(outR, p->out[0].data(), n * 4);
+    std::fill(outL, outL + n, 0.f); std::fill(outR, outR + n, 0.f);
+    p->inst->process(p->in[0].data(), p->in[1].data(), outL, outR, (int)n, (int)g_sr);
 }
 
 size_t PT4Vst::render(pt4_song* song, int16_t* out, size_t frames, unsigned rate) {
     std::lock_guard<std::mutex> lk(m_mx);
     g_sr = rate;
+    pt4ph::setHostTiming(g_sr, g_tempo);
     int sp = 6, tp = 125; pt4_get_timing(song, &sp, &tp); g_tempo = tp;
     if (frames > 1024) frames = 1024;
 
