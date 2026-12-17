@@ -2,6 +2,10 @@
 
 Bu program, ProTracker 4.1.2'nin Windows için yazılmış halidir. Arayüz C++17 ve Win32 ile oluşturulmuştur. Ses motoru orjinal `libpt4` tarafından çalınmaktadır.  Mixing 48 kHz'de yapılmaktadır ve 32 kanala kadar çıkmaktadır. SoundFont desteği, yerleşik synthesizer, VST2, VST3 ve 18 yerleşik efekt eklenmiştir.
 
+> **Not:** Bu proje yapay zekâ desteğiyle geliştirilmiştir. Fikirler, tasarım, neyin nasıl çalışacağı ve testler bana ait; kodun büyük bir kısmı ise yapay zekâ yardımıyla yazıldı.
+>
+> *This project is AI-assisted. The ideas, design and testing are mine; a large part of the code was written with the help of AI.*
+
 ## Video
 
 [![Protracker 4.1 Windows Edition](screenshots/00-video.jpg)](https://www.youtube.com/watch?v=zddEao1E-P0)
