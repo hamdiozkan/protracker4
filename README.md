@@ -14,7 +14,7 @@ Bu program, ProTracker 4.1.2'nin Windows için yazılmış halidir. Arayüz C++1
 
 ![Setup: 32 kanal, 48 kHz WaveOut](screenshots/02-setup.jpg)
 
-*Setup ekranı. Miks 48 kHz'de yapılmaktadır. Çıkış şimdilik Win32 WaveOut olarak verilmektedir.*
+*Setup ekranı. Miks 48 kHz'de yapılmaktadır. Çıkış WaveOut, DirectSound, WASAPI veya ASIO olarak seçilebilmektedir.*
 
 ![Disk Op ve 32 kanal osiloskop](screenshots/03-diskop.jpg)
 
@@ -42,11 +42,11 @@ Program tam ekran açılmaktadır. Kenarlıksız tam ekran ile 1280×720 pencere
 
 ## Otuz iki kanal
 
-`libpt4`, ProTracker 4.1 çalarının C99 ile yazılmış halidir. Klasik 4 kanal Paula yolu, 5 ile 8 kanal arasındaki mikser ve 9 ile 32 kanal arasındaki geniş yol aynı motorda toplanmıştır. Çıkış Win32 `waveOut` ile 48 kHz ve 16 bit stereo olarak verilmektedir.
+`libpt4`, ProTracker 4.1 çalarının C99 ile yazılmış halidir. Klasik 4 kanal Paula yolu, 5 ile 8 kanal arasındaki mikser ve 9 ile 32 kanal arasındaki geniş yol aynı motorda toplanmıştır. Çıkış 48 kHz stereo olarak verilmektedir. Setup ekranında OUTPUT / MODE düğmesinden Win32 WaveOut, DirectSound (DirectX), WASAPI veya kurulu bir ASIO sürücüsü (ASIO4ALL dahil) seçilebilmektedir. ASIO için ayrı bir SDK gerekmemektedir. Seçilen sürücü `pt4_audio.cfg` dosyasına yazılmakta ve sonraki açılışta hatırlanmaktadır.
 
 Hücre notası 1 ile 120 arasında tutulmaktadır. `49` klasik C-1 olarak alınmıştır, `84` B-3 olarak alınmıştır, `61` ise sample'ın kendi hızı olarak bırakılmıştır. Klavyedeki oktav −3 ile 6 arasında tutulmaktadır. Bütün notalar 49 ile 84 arasındaysa parça klasik bir MOD gibi, birebir aynı çalınmaktadır. Bu aralığın dışına taşan notalar `.mod` kaydında oktav katlanmaktadır. Durum çubuğuna kaç notanın katlandığı yazılmaktadır.
 
-Genişletilmiş Modül Motoru (v4.1.18): Klasik .mod dosyaları ve tracker üzerinde düzenlenip kaydedilen modüller libpt4 üzerinden çalmaya devam ederken; XM, S3M ve IT formatları aynı waveOut 48 kHz 16-bit stereo çıkışına bağlı 10 oktavlık (C-0 – B-9) ve kayan nokta mikserli pt4x ses motoru ile yürütülmektedir. Bu sayede her örnek kendi orijinal c4freq (c5) örnekleme hızında, oktav kayması ve üst nota kırpılması olmadan çalınmakta; pattern ekranında orijinal notalar birebir görüntülenmektedir.
+Genişletilmiş Modül Motoru (v4.1.18): Klasik .mod dosyaları ve tracker üzerinde düzenlenip kaydedilen modüller libpt4 üzerinden çalmaya devam ederken; XM, S3M ve IT formatları aynı 48 kHz stereo çıkışa bağlı 10 oktavlık (C-0 – B-9) ve kayan nokta mikserli pt4x ses motoru ile yürütülmektedir. Bu sayede her örnek kendi orijinal c4freq (c5) örnekleme hızında, oktav kayması ve üst nota kırpılması olmadan çalınmakta; pattern ekranında orijinal notalar birebir görüntülenmektedir.
 
 ## Beş görselleştirici
 
@@ -141,7 +141,7 @@ PATHS penceresinde modül, sample, VST, SF2 ve genel SF2 klasörleri ayrı tutul
 
 ## Derleme
 
-Program yalnızca Windows API ile derlenmektedir: `gdi32`, `user32`, `winmm`, `shell32`, `comdlg32` ve `ole32`. Derlemek için:
+Program yalnızca Windows API ile derlenmektedir: `gdi32`, `user32`, `winmm`, `shell32`, `comdlg32`, `ole32` ve `advapi32`. DirectSound çalışma anında yüklenmektedir. Derlemek için:
 
 ```cmd
 cd protracker4_cpp

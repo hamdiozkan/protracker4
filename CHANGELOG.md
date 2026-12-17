@@ -4,7 +4,7 @@ Bu dosya, **ProTracker 4.1 Windows Edition** (Windows x64 / x86) projesinin geli
 
 ---
 
-## [4.1.19] — 2026-12-17 — Playlist Düzeltmeleri, 64-bit Derleme, 32-bit VST ve VST3, Disk Op Listeleri
+## [4.1.19] — 2026-12-17 — Playlist Düzeltmeleri, 64-bit Derleme, 32-bit VST ve VST3, DirectSound/WASAPI/ASIO, Disk Op Listeleri
 
 ### Playlist (`pt4_tracker.cpp`, `pt4_audio.*`, `pt4_xmixer.cpp`)
 - Playlist'te XM, S3M veya IT'den sonra MOD gelince ekranda yeni parçanın pattern'leri görünürken bir önceki parça çalmaya devam ediyordu. MOD yüklenirken eski XM/S3M/IT mikseri artık bırakılıyor.
@@ -23,6 +23,11 @@ Bu dosya, **ProTracker 4.1 Windows Edition** (Windows x64 / x86) projesinin geli
 - PATHS'te SAVE'e basınca açılan tarama penceresine ilerleme çubuğu, denenen dosya ve sonuç listesi kondu.
 - Bazı VST3'lerde PARAMS açılınca program kilitleniyordu. Eklentiler artık ana thread'de yükleniyor.
 - Enstrüman listesinde VSTi'nin yanında seçili preset'in adı da yazıyor (`Pianoteq 9: Steinway D` gibi). Eklentinin kendi penceresinden seçilen preset de görünüyor. Roland Cloud gibi preset adı vermeyen eklentilerde ton adı eklentinin kayıtlı durumundan okunuyor. Sığmayan adlar kayarak gösteriliyor.
+
+### Ses çıkışı (`pt4_audio.*`, `pt4_setup.cpp`, `pt4_ui.cpp`)
+- WaveOut'un yanına DirectSound (DirectX), WASAPI ve ASIO çıkışları eklendi. Setup'ta OUTPUT / MODE'a basınca sürücü menüsü açılıyor.
+- ASIO için Steinberg SDK gerekmiyor. Kurulu sürücüler kayıt defterinden okunuyor; ASIO4ALL ve ses kartlarının kendi 64-bit ASIO sürücüleri listede çıkıyor. Sürücü destekliyorsa 48 kHz'e alınıyor.
+- Seçilen sürücü `pt4_audio.cfg`'ye yazılıyor, program bir sonraki açılışta aynı sürücüyle başlıyor. Setup ekranında o an kullanılan çıkışın adı görünüyor.
 
 ### Disk Op (`pt4_ui.cpp`)
 - VSTI/VSTFX, SF2, BUILT-IN SYNTH ve BUILT-IN FX düğmeleri artık ayrı pencere açmıyor, içerikleri dosya listesinde çıkıyor. VSTI ve VST FX listenin üstünde iki sekme. SF2 dosyaları ve synth kategorileri klasör gibi açılıyor, `<< BACK` ile geri dönülüyor. Tıklayınca seçiliyor, tekrar tıklayınca ya da LOAD ile atanıyor; atanmış olan `*` ile işaretli.
