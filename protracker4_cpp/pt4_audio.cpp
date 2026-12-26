@@ -642,12 +642,18 @@ void PT4Audio::setSongAt(pt4_song* song, int order, int row, int speed, int temp
         for (int c = 0; c < PT4_MAX_CHANNELS; ++c) if (m_muted[c]) pt4_mute(m_song, c, 1);
         pt4_set_option(m_song, PT4_OPT_STEREO, m_stereoQuarters);
         pt4_set_loop(m_song, m_songLoop.load() ? 1 : 0);
+        pt4_set_option(m_song, PT4_OPT_VBL, m_vblTiming.load() ? 1 : 0);
+        if (tempo >= 32 && tempo <= 255) pt4_set_option(m_song, PT4_OPT_TEMPO, tempo); // start tempo of a restart
         if (order < 0) pt4_seek_ms(m_song, 0);
         else pt4_jump(m_song, order, row, speed, tempo);
         int ord = 0, row = 0;
         pt4_position(m_song, &ord, &row);
         m_curOrder.store(ord);
         m_curRow.store(row);
+        int sp = 6, tp = 125;
+        pt4_get_timing(m_song, &sp, &tp);
+        m_curSpeed.store(sp);
+        m_curTempo.store(tp);
         if (keepOrderHistory) { m_orderSeen[ord & 255] = 1; m_lastOrder = ord; }
         else resetOrderHistory(ord);
     } else if (!keepOrderHistory) {
@@ -668,6 +674,8 @@ void PT4Audio::setExtMixer(std::shared_ptr<pt4x::Mixer> mixer) {
         m_extMixer->setSongLoop(m_songLoop.load());
         m_curOrder.store(m_extMixer->orderIndex());
         m_curRow.store(m_extMixer->row());
+        m_curSpeed.store(m_extMixer->speed());
+        m_curTempo.store(m_extMixer->bpm());
     }
     m_samplesPlayed = 0;
     m_elapsedSeconds.store(0);
@@ -712,6 +720,34 @@ void PT4Audio::softStop() {
     }
     m_softStopGain = 1.0f;
     m_softStopping.store(true);
+}
+
+void PT4Audio::setLiveTiming(int speed, int tempo) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_extMixer) {
+        if (speed > 0) m_extMixer->setSpeed(speed);
+        if (tempo > 0) m_extMixer->setBpm(tempo);
+        m_curSpeed.store(m_extMixer->speed());
+        m_curTempo.store(m_extMixer->bpm());
+    } else if (m_song) {
+        pt4_set_timing(m_song, speed, tempo);
+        int sp = 6, tp = 125;
+        pt4_get_timing(m_song, &sp, &tp);
+        m_curSpeed.store(sp);
+        m_curTempo.store(tp);
+    }
+}
+
+void PT4Audio::setVblTiming(bool vbl) {
+    m_vblTiming.store(vbl);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_song) {
+        pt4_set_option(m_song, PT4_OPT_VBL, vbl ? 1 : 0);
+        int sp = 6, tp = 125;
+        pt4_get_timing(m_song, &sp, &tp);
+        m_curSpeed.store(sp);
+        m_curTempo.store(tp);
+    }
 }
 
 void PT4Audio::jumpTo(int order, int row, int speed, int tempo) {
@@ -971,6 +1007,8 @@ void PT4Audio::renderAudioFrames(int16_t* out, size_t frames) {
                 m_elapsedSeconds.store((uint32_t)(m_samplesPlayed / PT4_AUDIO_SAMPLE_RATE));
                 m_curOrder.store(m_extMixer->orderIndex());
                 m_curRow.store(m_extMixer->row());
+                m_curSpeed.store(m_extMixer->speed());
+                m_curTempo.store(m_extMixer->bpm());
                 if (!m_extMixer->playing() && m_extMixer->songEnded()) {
                     m_playing.store(false);
                     m_songFinished.store(true);
@@ -1039,6 +1077,12 @@ void PT4Audio::renderAudioFrames(int16_t* out, size_t frames) {
             pt4_position(m_song, &ord, &row);
             m_curOrder.store(ord);
             m_curRow.store(row);
+            {
+                int sp = 6, tp = 125;
+                pt4_get_timing(m_song, &sp, &tp);
+                m_curSpeed.store(sp);
+                m_curTempo.store(tp);
+            }
             // song end by order history: an order that was already played comes again
             // (backward Bxx / restart). libpt4 has its own table, but a live rebuild resets
             // that one; this one survives it.

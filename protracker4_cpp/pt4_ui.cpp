@@ -506,6 +506,9 @@ void PT4UI::update() {
 
     if (m_audio.isPlaying()) {
         m_tracker.syncPosition(m_audio.getCurrentOrder(), m_audio.getCurrentRow());
+        // the display follows Fxx / Axx / Txx of the playing song
+        m_tracker.setSpeed(m_audio.getLiveSpeed());
+        m_tracker.setTempo(m_audio.getLiveTempo());
     }
 }
 
@@ -1581,6 +1584,7 @@ void PT4UI::renderPatternEditor() {
     m_gfx.drawLine(0, centerY + rowH - 1, PT4_SCREEN_WIDTH - scrollBarW - 1, centerY + rowH - 1, uiDark);
 
     // 6. Render Pattern Rows (25 slots)
+    const int rowBase = m_tracker.extRowBase(curPat);   // XM/IT pattern longer than 64 rows: page shown
     for (int slot = 0; slot < totalSlots; ++slot) {
         int r = curRow - centerSlot + slot;
         int py = patY + slot * rowH;
@@ -1589,10 +1593,13 @@ void PT4UI::renderPatternEditor() {
         if (r >= 0 && r < PT4_PATTERN_ROWS) {
             uint32_t rowColor = isCurrent ? uiAccent : uiMid;
 
-            // Row Number ("00".."63") using 16x8 Wide Pattern Font at x = 6
+            // Row Number ("00".."63") using 16x8 Wide Pattern Font at x = 6; the real row of a
+            // longer XM/IT pattern (64..255), three digits in the narrow font to fit the column
             char rowBuf[8];
-            std::snprintf(rowBuf, sizeof(rowBuf), "%02d", r);
-            m_gfx.drawPatternTextWide(6, py, rowBuf, rowColor, 0);
+            const int realRow = rowBase + r;
+            std::snprintf(rowBuf, sizeof(rowBuf), "%02d", realRow);
+            if (realRow < 100) m_gfx.drawPatternTextWide(6, py, rowBuf, rowColor, 0);
+            else m_gfx.drawPatternTextNarrow(6, py, rowBuf, rowColor, 0);
 
             for (int c = 0; c < numChans; ++c) {
                 int cx = posColW + c * chanW;
@@ -4612,7 +4619,7 @@ void PT4UI::renderAboutScreen() {
     m_gfx.drawText(startX + 48, startY + 100, "AKUSTIKRAUSCH (ANDREAS WENDORF)", PT4Colors::White);
     m_gfx.drawText(startX + 48, startY + 112, "AMIGA FREELANCERS (LARS HAMRE) & CRYPTOBURNERS", m_gfx.getPaletteColor(2));
 
-    m_gfx.drawText(startX + 32, startY + 128, "VER: 4.1.19   BUILD: #4102   " __DATE__ "  " __TIME__, PT4Colors::Yellow);
+    m_gfx.drawText(startX + 32, startY + 128, "VER: 4.1.20   BUILD: #4102   " __DATE__ "  " __TIME__, PT4Colors::Yellow);
     m_gfx.drawText(startX + 32, startY + 144, "CLICK ANYWHERE OR PRESS ESC TO RETURN TO PATTERN EDITOR", PT4Colors::Green);
 }
 
@@ -4666,16 +4673,23 @@ void PT4UI::startPlaybackInternal(int mode, bool record) {
     int order = pat ? 0 : (mode == 0 ? m_resumeOrder : m_tracker.getCurrentOrder());
     int row = (mode == 2) ? m_tracker.getCurrentRow() : (mode == 0 ? m_resumeRow : 0);
     if (order < 0 || order >= m_tracker.getSongLength()) order = 0;
-    if (row < 0 || row > 63) row = 0;
+    // XM/IT: the cursor row is inside the 64-row page shown, add the page start
+    if (m_tracker.hasExtSong() && (mode == 2 || pat)) row += m_tracker.extRowBase(m_tracker.getCurrentPattern());
+    const int maxRow = m_tracker.hasExtSong() ? std::min(255, m_tracker.extPatternRows(pat ? m_tracker.getCurrentPattern() : m_tracker.getOrder(order)) - 1) : 63;
+    if (row < 0 || row > maxRow) row = 0;
     m_resumeOrder = 0; m_resumeRow = 0;
+    if (!m_audio.isPlaying()) { m_playStartSpeed = m_tracker.getSpeed(); m_playStartTempo = m_tracker.getTempo(); }
     if (m_tracker.hasExtSong()) {
         m_audio.setExtMixer(m_tracker.getExtMixer());
         if (pat) m_tracker.getExtMixer()->playPattern(m_tracker.getCurrentPattern(), row);
         else m_tracker.getExtMixer()->playSong(order, row);
     } else {
         pt4_song* s = m_tracker.getLibpt4Song();
-        if (order == 0 && row == 0) m_audio.setSongAt(s, -1, 0, 6, 125);
-        else m_audio.setSongAt(s, order, row, 6, std::max(32, std::min(255, m_tracker.getTempo())));
+        int sp = m_playStartSpeed, tp = m_playStartTempo;
+        if (mode == 0 && (order || row)) { sp = m_resumeSpeed; tp = m_resumeTempo; }   // CONTINUE: the timing it stopped with
+        if (order == 0 && row == 0) m_audio.setSongAt(s, -1, 0, sp, tp);
+        else m_audio.setSongAt(s, order, row, sp, tp);
+        if (sp != 6) m_audio.setLiveTiming(sp, 0);   // a restart begins with speed 6
     }
     m_audio.play();
     if (pat) m_tracker.playPattern(); else m_tracker.playSong();
@@ -4686,11 +4700,15 @@ void PT4UI::startPlaybackInternal(int mode, bool record) {
 void PT4UI::stopPlayback() {
     if (m_audio.isPlaying()) {
         m_resumeOrder = std::clamp(m_audio.getCurrentOrder(), 0, std::max(0, m_tracker.getSongLength() - 1));
-        m_resumeRow = std::clamp(m_audio.getCurrentRow(), 0, 63);
+        m_resumeRow = std::clamp(m_audio.getCurrentRow(), 0, m_tracker.hasExtSong() ? 255 : 63);   // XM/IT rows go past 63
+        m_resumeSpeed = m_audio.getLiveSpeed();
+        m_resumeTempo = m_audio.getLiveTempo();
         PT4Vst::get().allNotesOff();
         m_audio.softStop();
         m_tracker.stop();
         m_tracker.syncPosition(m_resumeOrder, m_resumeRow);
+        m_tracker.setSpeed(m_playStartSpeed);   // the gadgets show the start values again
+        m_tracker.setTempo(m_playStartTempo);
     } else {
         m_resumeOrder = 0;
         m_resumeRow = 0;
@@ -4729,6 +4747,14 @@ void PT4UI::afterInput() {
 void PT4UI::applyAudioOptions() {
     // stereo separation in quarters as AHI: 100 % = 0 .. 0 % = 4 (mono)
     m_audio.setStereoQuarters((100 - std::max(0, std::min(100, m_setupStereo)) + 12) / 25);
+    m_audio.setVblTiming(m_setupTimingVBL);
+}
+
+void PT4UI::changeTiming(int dSpeed, int dTempo) {
+    if (dSpeed) m_tracker.setSpeed(std::clamp(m_tracker.getSpeed() + dSpeed, 1, 31));
+    if (dTempo) m_tracker.setTempo(std::clamp(m_tracker.getTempo() + dTempo, 32, 255));
+    if (m_audio.isPlaying()) m_audio.setLiveTiming(dSpeed ? m_tracker.getSpeed() : 0, dTempo ? m_tracker.getTempo() : 0);
+    else { m_resumeSpeed = m_tracker.getSpeed(); m_resumeTempo = m_tracker.getTempo(); }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -6141,12 +6167,13 @@ void PT4UI::handleSetupGadget(int id, int x, int y, bool right) {
                 setStatusMessage("ALL SETTINGS RESET");
             });
             return;
-        case 0x07: m_tracker.setTempo(std::min(255, m_tracker.getTempo() + 1)); return;
-        case 0x08: m_tracker.setTempo(std::max(32, m_tracker.getTempo() - 1)); return;
-        case 0x0a: m_tracker.setSpeed(std::min(31, m_tracker.getSpeed() + 1)); return;
-        case 0x0b: m_tracker.setSpeed(std::max(1, m_tracker.getSpeed() - 1)); return;
+        case 0x07: changeTiming(0, 1); return;
+        case 0x08: changeTiming(0, -1); return;
+        case 0x0a: changeTiming(1, 0); return;
+        case 0x0b: changeTiming(-1, 0); return;
         case 0x0c:
             m_setupTimingVBL = !m_setupTimingVBL;
+            m_audio.setVblTiming(m_setupTimingVBL);
             setStatusMessage(m_setupTimingVBL ? "TIMING: VBL" : "TIMING: CIA");
             return;
         case 0x13: case 0x14: case 0x15: case 0x16: case 0x17: case 0x18: {
@@ -6353,22 +6380,10 @@ void PT4UI::onMouseDown(int x, int y, bool rightButton) {
 
     // 2. STATUS bar Speed & Tempo Up/Down buttons (y = 121..137, x = 0..639)
     if (y >= 121 && y <= 137 && x < 640) {
-        if (x >= 338 && x <= 348) {
-            m_tracker.setSpeed(std::min(31, m_tracker.getSpeed() + 1));
-            return;
-        }
-        if (x >= 349 && x <= 359) {
-            m_tracker.setSpeed(std::max(1, m_tracker.getSpeed() - 1));
-            return;
-        }
-        if (x >= 388 && x <= 398) {
-            m_tracker.setTempo(std::min(255, m_tracker.getTempo() + 1));
-            return;
-        }
-        if (x >= 399 && x <= 409) {
-            m_tracker.setTempo(std::max(32, m_tracker.getTempo() - 1));
-            return;
-        }
+        if (x >= 338 && x <= 348) { changeTiming(1, 0); return; }
+        if (x >= 349 && x <= 359) { changeTiming(-1, 0); return; }
+        if (x >= 388 && x <= 398) { changeTiming(0, 1); return; }
+        if (x >= 399 && x <= 409) { changeTiming(0, -1); return; }
         // keyboard octave indicator ("1NO"): left click up, right click down (mouse wheel too)
         if (x >= 418 && x <= 466) {
             shiftKeyboardOctave(rightButton ? -1 : 1);

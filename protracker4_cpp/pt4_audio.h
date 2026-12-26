@@ -63,6 +63,12 @@ public:
     void stop();
     void softStop();
     void jumpTo(int order, int row, int speed, int tempo);
+    // speed / tempo gadgets while playing (0 = keep), and the values the replayer uses now
+    void setLiveTiming(int speed, int tempo);
+    int getLiveSpeed() const { return m_curSpeed.load(); }
+    int getLiveTempo() const { return m_curTempo.load(); }
+    // setup TIMING: false = CIA (Fxx 20..FF = BPM), true = VBL (every Fxx is the speed, 50 ticks/s)
+    void setVblTiming(bool vbl);
     bool isPlaying() const { return m_playing.load(); }
     void setSongLoop(bool loop);
     bool getSongLoop() const { return m_songLoop.load(); }
@@ -142,6 +148,9 @@ private:
     std::atomic<bool> m_songFinished{false};
     std::atomic<int> m_curOrder;
     std::atomic<int> m_curRow;
+    std::atomic<int> m_curSpeed{6};
+    std::atomic<int> m_curTempo{125};
+    std::atomic<bool> m_vblTiming{false};
     std::atomic<uint32_t> m_elapsedSeconds;
     size_t m_samplesPlayed;
     // orders played since the last start / seek (libpt4 path). Kept across live rebuilds.

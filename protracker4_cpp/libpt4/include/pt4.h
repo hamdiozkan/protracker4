@@ -58,6 +58,7 @@ extern "C" {
 #define PT4_OPT_START_ROW0  7  /* 1 = first tick reads row 0 (PT: row 0 on the speed-th tick), default 0 */
 #define PT4_OPT_TEMPO_LATCH 8  /* tempo change timing: 0 = as the path in PT (mixer: same tick, Paula: next tick), 1 = always next tick */
 #define PT4_OPT_TEMPO       9  /* start tempo (setup TEMPO), 32..255, default 125; applies from the next restart */
+#define PT4_OPT_VBL        10  /* 1 = VBL timing (setup TIMING VBL): Fxx 01..FF set the speed, the tempo stays 125; default 0 = CIA */
 
 /* extension flags (pt4_extensions) */
 #define PT4_X_8XY     1   /* cells with 8xy, x = 1,2,3,4,6,7, y > 0 (the 4.1 sub-effects; footer bit 0 rule) */
@@ -176,6 +177,9 @@ int  pt4_xnote_period(int note, int finetune);               /* note 1..120 -> p
    tempo (BPM). Used to keep the play position when the edited song is re-built. 0 = ok. */
 int  pt4_jump(pt4_song *song, int order, int row, int speed, int tempo);
 void pt4_get_timing(const pt4_song *song, int *speed, int *tempo);
+/* Change speed (1..255, 0 = keep) and tempo (32..255, 0 = keep) while playing, as the speed/tempo
+   gadgets of PT: the position is kept, the new tempo is used from the next tick. 0 = ok. */
+int  pt4_set_timing(pt4_song *song, int speed, int tempo);
 
 #ifdef __cplusplus
 }

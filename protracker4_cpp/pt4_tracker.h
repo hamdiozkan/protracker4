@@ -268,6 +268,11 @@ public:
 
     // Sync with audio engine playback position
     void syncPosition(int order, int row);
+    // XM/IT patterns can be longer than 64 rows: the display pattern shows one 64-row page of it.
+    // extRowBase() is the first real row of the page shown for this pattern (0, 64, 128 ..),
+    // extPatternRows() the real length of the pattern (64 for MOD/S3M).
+    int extRowBase(int pattern) const { return (m_extSong && pattern == m_extPagePat) ? m_extPage * PT4_PATTERN_ROWS : 0; }
+    int extPatternRows(int pattern) const;
 
     // Raw memory buffer of current loaded file (for re-opening or inspecting)
     const std::vector<uint8_t>& getLoadedBytes() const { return m_rawBytes; }
@@ -314,6 +319,10 @@ private:
     int m_editDir;
     bool m_insertMode;
     int m_quantizeStep;
+    int m_extPagePat = -1;   // display pattern that shows a page other than the first
+    int m_extPage = 0;
+    void fillExtPage(int pattern, int page);   // copy 64 rows of the XM/IT pattern into the display pattern
+    void showExtPage(int pattern, int page);   // the same, keeping the modified / built state
     int m_multiStep = 0;   // MULTI: 0 = default step, 1..32 = steps (rows for DOWN/UP, tracks for RIGHT) after a note entry
     PT4PlayState m_playState;
 

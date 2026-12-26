@@ -4,6 +4,27 @@ Bu dosya, **ProTracker 4.1 Windows Edition** (Windows x64 / x86) projesinin geli
 
 ---
 
+## [4.1.20] — 2026-12-26 — BPM ve Tempo Düzeltmeleri, 64 Satırdan Uzun Pattern'ler
+
+### BPM ve speed (`pt4_ui.*`, `pt4_audio.*`, `libpt4`)
+- SPD ve BPM düğmeleri çalarken sadece ekrandaki sayıyı değiştiriyordu, parçaya bir etkisi yoktu. Artık basınca tempo hemen değişiyor. Durum çubuğunda da Setup'ta da böyle, bütün formatlarda çalışıyor.
+- Parça `Fxx`, `Axx` ya da `Txx` ile tempoyu değiştirince SPD/BPM alanı eski değerde kalıyordu. Çalarken artık o anki değerler görünüyor, durunca çalmadan önceki değerler geri geliyor.
+- MOD baştan çalınırken ekranda ne yazarsa yazsın 125 BPM ve speed 6 ile başlıyordu. Artık ekrandaki değerlerle başlıyor. CONTINUE da durduğu tempoyla devam ediyor.
+- Setup'taki TIMING CIA/VBL ayarı MOD'larda artık gerçekten çalışıyor. VBL'de her `Fxx` speed sayılıyor, tempo 125 BPM'de sabit kalıyor.
+
+### XM / S3M / IT (`pt4_xmixer.*`, `pt4_xsong.cpp`)
+- Impulse Tracker'ın `T0x` ve `T1x` tempo kaydırma komutları yüklenirken atılıyordu, artık çalışıyor. `T00` son kaydırmayı tekrarlıyor. Scream Tracker 3'te bu komutlar olmadığı için S3M'de eskisi gibi yok sayılıyor.
+- Tempo değişikliği ses tamponu bitene kadar gecikiyordu, artık bulunduğu tick'ten itibaren geçerli.
+- IT dosyası XM olarak kaydedilirken `T0x` / `T1x` yanlışlıkla speed komutuna dönüşüyordu. Artık yazılmıyor.
+
+### 64 satırdan uzun pattern'ler (`pt4_tracker.*`, `pt4_ui.cpp`)
+- XM ve IT'de pattern 64 satırdan uzunsa müzik devam ederken çalma barı 63. satırda takılıp kalıyordu. Uzun pattern'ler artık 64 satırlık sayfalar hâlinde gösteriliyor, bar 63'ü geçince sonraki sayfa geliyor. Satır numaraları gerçek satırı gösteriyor (64, 65 … 127 gibi).
+- CONTINUE 63'ten sonraki bir satırda durulduysa oradan devam ediyor. İmleçten ve pattern çalarken de ekrandaki sayfanın gerçek satırından başlanıyor.
+- XM ve IT'de pattern çalarken ekran ilk order'a atlıyordu, düzeldi.
+- Sayfalar şimdilik yalnızca çalarken değişiyor, dururken imleçle sonraki sayfaya geçilemiyor.
+
+---
+
 ## [4.1.19] — 2026-12-17 — Playlist Düzeltmeleri, 64-bit Derleme, 32-bit VST ve VST3, DirectSound/WASAPI/ASIO, Disk Op Listeleri
 
 ### Playlist (`pt4_tracker.cpp`, `pt4_audio.*`, `pt4_xmixer.cpp`)

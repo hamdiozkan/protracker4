@@ -174,7 +174,7 @@ struct pt4_song {
     /* options */
     int      opt_path, path;
     int      opt_frac0;
-    int      opt_stereo, opt_interp, opt_dyn_mixer, opt_notes_ext, opt_master, opt_row0, opt_latch, opt_tempo;
+    int      opt_stereo, opt_interp, opt_dyn_mixer, opt_notes_ext, opt_master, opt_row0, opt_latch, opt_tempo, opt_vbl;
     int      loop;
     int      freeze_seq;
     int      mute[PT4_MAXCH];

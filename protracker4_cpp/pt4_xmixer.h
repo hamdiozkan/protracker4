@@ -140,6 +140,7 @@ private:
         int arp = 0;
         int arpNote = 0;
         int volSlide = 0;
+        int tempoSlide = 0;   // IT T0x / T1x memory (T00 = last one)
         int portaUp = 0;
         int portaDn = 0;
         int toneSpeed = 0;

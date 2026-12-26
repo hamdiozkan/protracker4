@@ -28,6 +28,7 @@ static uint32_t do_tick(pt4_song *s, int voices)
     uint32_t n;
     pt4__tick(s);
     use = (s->path == PT4_PATH_PAULA || s->opt_latch) ? old : st->tempo;
+    if (s->opt_vbl) use = 125;   /* VBL: 50 ticks per second */
     if (st->spt_bpm != use || st->spt == 0) pt4__calc_spt(s, use);
     st->frac += st->spt;
     n = st->frac >> 16;
@@ -232,14 +233,22 @@ int pt4_jump(pt4_song *s, int order, int row, int speed, int tempo)
     st->posjumpflag = 0;
     st->pattdelaytime = 0;
     st->pattdelaycount = 0;
-    if (speed >= 1 && speed <= 32) st->speed = (uint32_t)speed;
-    if (tempo >= 32 && tempo <= 255) st->tempo = (uint16_t)tempo;
+    if (speed >= 1 && speed <= 255) st->speed = (uint32_t)speed;
+    if (tempo >= 32 && tempo <= 255 && !s->opt_vbl) st->tempo = (uint16_t)tempo;
     st->counter = st->speed - 1;   /* the next tick reads the row */
     st->tick_left = 0;
     st->spt = 0;
     memset(st->visited, 0, sizeof(st->visited));
     st->visited[order & 0x7f] = 1;
     st->ended = 0;
+    return PT4_OK;
+}
+
+int pt4_set_timing(pt4_song *s, int speed, int tempo)
+{
+    if (!s) return PT4_ERR_ARG;
+    if (speed > 0) s->st.speed = (uint32_t)(speed > 255 ? 255 : speed);
+    if (tempo > 0 && !s->opt_vbl) s->st.tempo = (uint16_t)(tempo < 32 ? 32 : (tempo > 255 ? 255 : tempo));
     return PT4_OK;
 }
 
@@ -391,6 +400,11 @@ int pt4_set_option(pt4_song *s, int opt, int v)
         s->opt_tempo = v;
         if (s->st.ticks_eclk == 0) restart(s);
         return PT4_OK;
+    case PT4_OPT_VBL:
+        s->opt_vbl = v ? 1 : 0;
+        if (s->opt_vbl) s->st.tempo = 125;
+        s->st.spt = 0;
+        return PT4_OK;
     default: return PT4_ERR_ARG;
     }
 }
@@ -408,6 +422,7 @@ int pt4_get_option(const pt4_song *s, int opt)
     case PT4_OPT_START_ROW0: return s->opt_row0;
     case PT4_OPT_TEMPO_LATCH: return s->opt_latch;
     case PT4_OPT_TEMPO: return s->opt_tempo;
+    case PT4_OPT_VBL: return s->opt_vbl;
     default: return -1;
     }
 }

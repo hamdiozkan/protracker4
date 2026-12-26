@@ -238,7 +238,8 @@ void mapSt3Fx(Cell& c, uint8_t cmd, uint8_t param, bool itHexBreak = false) {
     case 17: markFx(c, show, param, FX_RETRIG, param); break;
     case 18: markFx(c, show, param, FX_TREMOLO, param); break;
     case 19: mapSt3Extra(c, show, param); break;
-    case 20: markFx(c, show, param, param >= 0x20 ? FX_TEMPO : FX_NONE, param); break;
+    // Txx: 20..FF = BPM; Impulse Tracker also has T0x / T1x tempo slides (Scream Tracker 3 ignores them)
+    case 20: markFx(c, show, param, (param >= 0x20 || itHexBreak) ? FX_TEMPO : FX_NONE, param); break;
     case 21: markFx(c, show, param, FX_VIB, param); break;
     case 22: markFx(c, show, param, FX_GLOBAL_VOL, param > 64 ? 64 : param); break;
     case 23: markFx(c, show, param, FX_GVOL_SLIDE, param); break;
@@ -1616,8 +1617,8 @@ void xmEffect(const Cell& c, bool xmStyle, uint8_t& cmd, uint8_t& param) {
     case FX_JUMP: cmd = 0x0B; break;
     case FX_VOL: cmd = 0x0C; break;
     case FX_BREAK: cmd = 0x0D; break;
-    case FX_SPEED:
-    case FX_TEMPO: cmd = 0x0F; break;
+    case FX_SPEED: cmd = 0x0F; break;
+    case FX_TEMPO: if (c.param >= 0x20) cmd = 0x0F; else param = 0; break;   // IT T0x/T1x slides have no MOD/XM form
     case FX_FINE_UP: cmd = 0x0E; param = uint8_t(0x10 | (c.param & 0x0F)); break;
     case FX_FINE_DN: cmd = 0x0E; param = uint8_t(0x20 | (c.param & 0x0F)); break;
     case FX_FINE_VOL_UP: cmd = 0x0E; param = uint8_t(0xA0 | (c.param & 0x0F)); break;

@@ -551,6 +551,8 @@ void PT4Tracker::setNumChannels(int channels) {
 }
 
 void PT4Tracker::clearExtSong() {
+    m_extPagePat = -1;
+    m_extPage = 0;
     if (m_extMixer) m_extMixer->stop();
     m_extMixer.reset();
     m_extSong.reset();
@@ -588,29 +590,9 @@ void PT4Tracker::setExtSong(std::shared_ptr<pt4x::Song> song) {
 
     int np = std::clamp((int)m_extSong->patterns.size(), 1, PT4_MAX_PATTERNS);
     m_patterns.assign(np, PT4Pattern(m_numChannels));
-    for (int p = 0; p < np && p < (int)m_extSong->patterns.size(); ++p) {
-        const pt4x::Pattern& fp = m_extSong->patterns[(size_t)p];
-        int rows = std::min(PT4_PATTERN_ROWS, fp.rows);
-        for (int r = 0; r < rows; ++r) {
-            for (int c = 0; c < m_numChannels && c < m_extSong->channels; ++c) {
-                const pt4x::Cell& fc = fp.at(r, c, m_extSong->channels);
-                PT4Cell& dst = m_patterns[p].cells[r][c];
-                dst.clear();
-                if (fc.note >= 1 && fc.note <= 120) {
-                    dst.note = (uint8_t)std::clamp((int)fc.note + 36, 1, PT4_NOTE_MAX);
-                }
-                dst.sample = (fc.instrument <= 63) ? fc.instrument : 0;
-                dst.vol = (fc.volume <= 64) ? fc.volume : 0xFF;
-                if (fc.show >= 10 && fc.show <= 35) {
-                    dst.effect = fc.show;
-                    dst.param = fc.showParam;
-                } else {
-                    dst.effect = fc.fx;
-                    dst.param = fc.param;
-                }
-            }
-        }
-    }
+    m_extPagePat = -1;
+    m_extPage = 0;
+    for (int p = 0; p < np && p < (int)m_extSong->patterns.size(); ++p) fillExtPage(p, 0);
 
     for (int i = 0; i < PT4_MAX_SAMPLES; ++i) m_samples[i] = PT4Sample();
     for (int i = 0; i < (int)m_extSong->samples.size() && i + 1 < PT4_MAX_SAMPLES; ++i) {
@@ -1155,8 +1137,67 @@ const PT4Cell& PT4Tracker::getCell(int pattern, int row, int chan) const {
 }
 
 void PT4Tracker::syncPosition(int order, int row) {
-    if (m_playState != PT4_STATE_STOPPED) {
-        if (!m_songPatternOnly) m_curOrder = std::min(order, std::max(0, m_songLength - 1));
-        m_curRow = row;
+    if (m_playState == PT4_STATE_STOPPED) return;
+    if (m_extSong) {
+        // XM/IT: rows past 63 are shown as the next 64-row page of the same pattern
+        if (m_playState != PT4_STATE_PLAY_PATTERN) m_curOrder = std::clamp(order, 0, std::max(0, m_songLength - 1));
+        const int pat = getCurrentPattern();
+        row = std::max(0, row);
+        showExtPage(pat, row / PT4_PATTERN_ROWS);
+        m_curRow = row % PT4_PATTERN_ROWS;
+        return;
     }
+    if (!m_songPatternOnly) m_curOrder = std::min(order, std::max(0, m_songLength - 1));
+    m_curRow = row;
+}
+
+int PT4Tracker::extPatternRows(int pattern) const {
+    if (!m_extSong || pattern < 0 || pattern >= (int)m_extSong->patterns.size()) return PT4_PATTERN_ROWS;
+    return std::max(1, m_extSong->patterns[(size_t)pattern].rows);
+}
+
+void PT4Tracker::fillExtPage(int p, int page) {
+    if (!m_extSong || p < 0 || p >= (int)m_patterns.size() || p >= (int)m_extSong->patterns.size()) return;
+    const pt4x::Pattern& fp = m_extSong->patterns[(size_t)p];
+    const int base = page * PT4_PATTERN_ROWS;
+    for (int r = 0; r < PT4_PATTERN_ROWS; ++r) {
+        const int sr = base + r;
+        for (int c = 0; c < PT4_MAX_CHANNELS; ++c) {
+            PT4Cell& dst = m_patterns[p].cells[r][c];
+            dst.clear();
+            if (sr >= fp.rows || c >= m_numChannels || c >= m_extSong->channels) continue;
+            const pt4x::Cell& fc = fp.at(sr, c, m_extSong->channels);
+            if (fc.note >= 1 && fc.note <= 120) {
+                dst.note = (uint8_t)std::clamp((int)fc.note + 36, 1, PT4_NOTE_MAX);
+            }
+            dst.sample = (fc.instrument <= 63) ? fc.instrument : 0;
+            dst.vol = (fc.volume <= 64) ? fc.volume : 0xFF;
+            if (fc.show >= 10 && fc.show <= 35) {
+                dst.effect = fc.show;
+                dst.param = fc.showParam;
+            } else {
+                dst.effect = fc.fx;
+                dst.param = fc.param;
+            }
+        }
+    }
+}
+
+void PT4Tracker::showExtPage(int pat, int page) {
+    if (!m_extSong || pat < 0) return;
+    const int pages = (extPatternRows(pat) + PT4_PATTERN_ROWS - 1) / PT4_PATTERN_ROWS;
+    page = std::clamp(page, 0, std::max(0, pages - 1));
+    const int curPage = (pat == m_extPagePat) ? m_extPage : 0;
+    if (page == curPage && (m_extPagePat < 0 || m_extPagePat == pat)) return;
+    // the page swap is only a view: the modified / saved state stays as it was
+    const uint64_t before = computeHash();
+    const bool built = (m_builtHash == before), last = (m_lastHash == before), saved = (m_savedHash == before);
+    if (m_extPagePat >= 0 && m_extPagePat != pat) fillExtPage(m_extPagePat, 0);   // the other pattern back to its first page
+    if (page != curPage) fillExtPage(pat, page);
+    m_extPagePat = page ? pat : -1;
+    m_extPage = page;
+    const uint64_t after = computeHash();
+    if (built) m_builtHash = after;
+    if (last) m_lastHash = after;
+    if (saved) m_savedHash = after;
 }

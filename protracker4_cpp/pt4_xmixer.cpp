@@ -621,7 +621,15 @@ void Mixer::apply(Voice& v, uint8_t fx, uint8_t param, bool first, bool hasNote,
         if (param) speed_ = param;
         break;
     case FX_TEMPO:
-        if (param >= 32) bpm_ = param;
+        if (param >= 0x20) {
+            if (first) bpm_ = param;
+        } else {   // IT T0x slide down / T1x slide up by x on every tick but the first, T00 = last slide
+            if (param) v.tempoSlide = param;
+            if (!first && v.tempoSlide) {
+                const int d = v.tempoSlide & 0x0F;
+                bpm_ = std::clamp(bpm_ + ((v.tempoSlide & 0xF0) ? d : -d), 32, 255);
+            }
+        }
         break;
     case FX_FINE_UP:
         if (first) v.period = std::max(1.0, v.period - param * 4.0);
@@ -1106,7 +1114,6 @@ void Mixer::render(int16_t* out, int frames, int rate) {
         for (int i = 0; i < frames; i += 4) pushScope(0, 0, nullptr);
         return;
     }
-    const double samplesPerTick = double(rate_) * 2.5 / std::max(32, bpm_);
     int chans = song_ ? std::min(64, song_->channels) : 0;
     if (int(busL_[0].size()) < frames) {
         for (int ch = 0; ch < 32; ++ch) {
@@ -1180,7 +1187,7 @@ void Mixer::render(int16_t* out, int frames, int rate) {
             if (songOn) {
                 if (carry_ <= 0) {
                     tick();
-                    carry_ += samplesPerTick;
+                    carry_ += double(rate_) * 2.5 / std::max(32, bpm_);   // the tempo of this tick (Fxx/Txx of the row count at once)
                 }
                 carry_ -= 1.0;
             }

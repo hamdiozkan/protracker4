@@ -272,6 +272,11 @@ static void set_speed(pt4_song *s, int n)
         s->st.ended = 1;
         return;
     }
+    if (s->opt_vbl) {   /* VBL timing: every value is the speed */
+        s->st.counter = 0;
+        s->st.speed = (uint32_t)x;
+        return;
+    }
     if (x >= 32) {
         s->st.tempo = (uint16_t)x;
         return;
@@ -1097,7 +1102,7 @@ void pt4__reset(pt4_song *s)
     memset(st, 0, sizeof(*st));
     st->playing = 1;
     st->speed = 6;
-    st->tempo = (uint16_t)s->opt_tempo;
+    st->tempo = (uint16_t)(s->opt_vbl ? 125 : s->opt_tempo);
     st->lowmask = 0xff;
     st->counter = s->opt_row0 ? 5 : 0;
     st->visited[0] = 1;

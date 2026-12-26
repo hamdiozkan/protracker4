@@ -63,6 +63,7 @@ public:
     // Keyboard input
     void onKeyDown(int vkCode, bool shift, bool ctrl, bool alt);
     void shiftKeyboardOctave(int delta);
+    void changeTiming(int dSpeed, int dTempo);   // speed/tempo gadgets: display + the playing song
     void onKeyUp(int vkCode, int scanCode = 0);
     // physical key info of the next onKeyDown (Windows scan code, auto-repeat flag)
     void setKeyInfo(int scanCode, bool repeat) { m_keyScan = scanCode; m_keyRepeat = repeat; }
@@ -449,6 +450,8 @@ private:
     void startPlaybackInternal(int mode, bool record);
     int m_resumeOrder = 0;
     int m_resumeRow = 0;
+    int m_resumeSpeed = 6, m_resumeTempo = 125;          // live timing at stop, for CONTINUE
+    int m_playStartSpeed = 6, m_playStartTempo = 125;    // display values before play, shown again after stop
 
     bool m_miniPlayerMode = false;
     bool m_miniVolDrag = false;
